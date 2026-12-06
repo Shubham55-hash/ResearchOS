@@ -1,0 +1,170 @@
+{
+  "share_ac4f0c363e46": {
+    "workspace_id": "ws-share-c9bf3e77",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-11-30T17:42:11.371931+00:00",
+    "mode": "read_only"
+  },
+  "share_a48eeffdb3ad": {
+    "workspace_id": "ws-tokenpersist-2459a623",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-11-30T17:42:14.839721+00:00",
+    "mode": "read_only"
+  },
+  "share_39335c9f73fb": {
+    "workspace_id": "ws-share-e75e26e9",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-11-30T17:43:23.485115+00:00",
+    "mode": "read_only"
+  },
+  "share_492a7d622cda": {
+    "workspace_id": "ws-tokenpersist-6c43a99b",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-11-30T17:43:27.450170+00:00",
+    "mode": "read_only"
+  },
+  "share_fd33f9daf786": {
+    "workspace_id": "ws-share-74e5ae16",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-11-30T17:44:23.436690+00:00",
+    "mode": "read_only"
+  },
+  "share_9a2c635533e5": {
+    "workspace_id": "ws-tokenpersist-9dd74cd5",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-11-30T17:44:23.893761+00:00",
+    "mode": "read_only"
+  },
+  "share_6a7fce4216b4": {
+    "workspace_id": "ws-17302631ba",
+    "workspace_name": "Energy Grid & Algorithmic Scalability",
+    "created_at": "2026-11-30T17:44:59.244464+00:00",
+    "mode": "read_only"
+  },
+  "share_b5af18cd145c": {
+    "workspace_id": "ws-share-29cdddd4",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-11-30T18:15:29.728994+00:00",
+    "mode": "read_only"
+  },
+  "share_057909458ffa": {
+    "workspace_id": "ws-tokenpersist-f2164fe5",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-11-30T18:15:30.353998+00:00",
+    "mode": "read_only"
+  },
+  "share_4c5555de0c55": {
+    "workspace_id": "ws-share-efd6e5df",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-11-30T18:17:55.511702+00:00",
+    "mode": "read_only"
+  },
+  "share_f46fc9acf299": {
+    "workspace_id": "ws-tokenpersist-0d2fd5b4",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-11-30T18:17:55.923488+00:00",
+    "mode": "read_only"
+  },
+  "share_ef497148e321": {
+    "workspace_id": "ws-0df3d9f3e4",
+    "workspace_name": "Energy Grid & Algorithmic Scalability",
+    "created_at": "2026-11-30T18:18:20.718391+00:00",
+    "mode": "read_only"
+  },
+  "share_c078b0e15636": {
+    "workspace_id": "ws-share-16d8f631",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-05T18:22:47.094806+00:00",
+    "mode": "read_only"
+  },
+  "share_3659e9a94af8": {
+    "workspace_id": "ws-tokenpersist-b7665fac",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-05T18:22:47.346409+00:00",
+    "mode": "read_only"
+  },
+  "share_28f16fd0a4d8": {
+    "workspace_id": "ws-share-856d04f0",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-05T18:28:30.683399+00:00",
+    "mode": "read_only"
+  },
+  "share_e737f547352f": {
+    "workspace_id": "ws-tokenpersist-a779aefa",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-05T18:28:30.753829+00:00",
+    "mode": "read_only"
+  },
+  "share_1ab478e28117": {
+    "workspace_id": "ws-share-e86405ed",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-05T18:40:03.614284+00:00",
+    "mode": "read_only"
+  },
+  "share_4e500e4400d0": {
+    "workspace_id": "ws-tokenpersist-63d6c931",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-05T18:40:04.042773+00:00",
+    "mode": "read_only"
+  },
+  "share_cd830fcece39": {
+    "workspace_id": "ws-share-88380ccf",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-05T18:46:18.783162+00:00",
+    "mode": "read_only"
+  },
+  "share_57c4436274e5": {
+    "workspace_id": "ws-tokenpersist-3974797d",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-05T18:46:19.006789+00:00",
+    "mode": "read_only"
+  },
+  "share_e2782dbc3d5f": {
+    "workspace_id": "ws-share-9e8122fb",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-05T18:46:52.282397+00:00",
+    "mode": "read_only"
+  },
+  "share_ac4f5c9cafa3": {
+    "workspace_id": "ws-tokenpersist-378bb6e8",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-05T18:46:52.512294+00:00",
+    "mode": "read_only"
+  },
+  "share_4894a1e00d9c": {
+    "workspace_id": "ws-share-d29b3170",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-06T07:15:07.632580+00:00",
+    "mode": "read_only"
+  },
+  "share_126cdc1fc85b": {
+    "workspace_id": "ws-tokenpersist-0738b318",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-06T07:15:07.808643+00:00",
+    "mode": "read_only"
+  },
+  "share_724397248a10": {
+    "workspace_id": "ws-share-a9f28fa1",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-06T08:00:55.079699+00:00",
+    "mode": "read_only"
+  },
+  "share_14a1f8322746": {
+    "workspace_id": "ws-tokenpersist-cca71a66",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-06T08:00:55.232273+00:00",
+    "mode": "read_only"
+  },
+  "share_89f712cf23c4": {
+    "workspace_id": "ws-share-e0280c52",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-06T10:03:08.317899+00:00",
+    "mode": "read_only"
+  },
+  "share_ed5bc8d44934": {
+    "workspace_id": "ws-tokenpersist-93953827",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-06T10:03:08.396306+00:00",
+    "mode": "read_only"
+  }
+}
