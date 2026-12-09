@@ -90,9 +90,44 @@ class LocalExperimentRunner:
         dataset_path = dataset_path or "experiments/datasets/electricity_demand.csv"
         if not os.path.isabs(dataset_path):
             dataset_path = os.path.abspath(dataset_path)
+        real_dataset_path = os.path.realpath(dataset_path)
 
-        if not os.path.exists(dataset_path):
+        allowed_roots = [
+            os.path.realpath(os.path.abspath(os.path.join("experiments", "datasets"))),
+        ]
+        if workspace_id:
+            allowed_roots.append(
+                os.path.realpath(os.path.abspath(os.path.join("uploads", "datasets", workspace_id)))
+            )
+        else:
+            allowed_roots.append(
+                os.path.realpath(os.path.abspath(os.path.join("uploads", "datasets")))
+            )
+
+        in_allowed_root = False
+        for root in allowed_roots:
+            try:
+                if os.path.commonpath([real_dataset_path, root]) == root:
+                    in_allowed_root = True
+                    break
+            except ValueError:
+                continue
+
+        if not in_allowed_root and db is not None and workspace_id:
+            registered = (
+                db.query(Dataset)
+                .filter(Dataset.workspace_id == workspace_id)
+                .all()
+            )
+            if any(os.path.realpath(d.file_path) == real_dataset_path for d in registered if d.file_path):
+                in_allowed_root = True
+
+        if not in_allowed_root:
+            raise ValueError("Dataset path must reference a registered workspace dataset or a built-in dataset.")
+
+        if not real_dataset_path.lower().endswith(".csv") or not os.path.isfile(real_dataset_path):
             raise ValueError(f"Dataset file not found at: {dataset_path}")
+        dataset_path = real_dataset_path
 
         test_size = 0.2
         if "test_size" in cfg and cfg["test_size"] is not None:
@@ -210,14 +245,47 @@ class LocalExperimentRunner:
         return False
 
     @staticmethod
-    def run_experiment_async(workspace_id: str, run_id: str) -> None:
+    def claim_approved_run(workspace_id: str, run_id: str, db: Session) -> Optional[ExperimentRun]:
+        """Atomically claim an approved run by transitioning approved -> running."""
+        now = datetime.now(timezone.utc)
+        claimed = (
+            db.query(ExperimentRun)
+            .filter(
+                ExperimentRun.workspace_id == workspace_id,
+                ExperimentRun.id == run_id,
+                ExperimentRun.status == "approved",
+            )
+            .update(
+                {
+                    ExperimentRun.status: "running",
+                    ExperimentRun.updated_at: now,
+                },
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        if claimed == 0:
+            return None
+        with _PROCESS_LOCK:
+            _CANCELLED_RUNS.discard(run_id)
+        db.expire_all()
+        return db.query(ExperimentRun).filter_by(workspace_id=workspace_id, id=run_id).first()
+
+    @staticmethod
+    def run_experiment_async(workspace_id: str, run_id: str, claimed: bool = False) -> None:
         """Spawn a daemon thread that runs the isolated worker so API returns immediately and SSE streams logs."""
         def _bg():
             db = SessionLocal()
             try:
-                run = db.query(ExperimentRun).filter_by(workspace_id=workspace_id, id=run_id).first()
-                if run and run.status == "approved":
-                    LocalExperimentRunner.run_experiment(run, db)
+                if claimed:
+                    run = db.query(ExperimentRun).filter_by(workspace_id=workspace_id, id=run_id).first()
+                    if not run or run.status != "running":
+                        return
+                    LocalExperimentRunner.run_experiment(run, db, already_claimed=True)
+                else:
+                    run = LocalExperimentRunner.claim_approved_run(workspace_id, run_id, db)
+                    if run:
+                        LocalExperimentRunner.run_experiment(run, db, already_claimed=True)
             finally:
                 db.close()
 
@@ -225,7 +293,18 @@ class LocalExperimentRunner:
         t.start()
 
     @staticmethod
-    def run_experiment(run: ExperimentRun, db: Session) -> ExperimentRun:
+    def _is_terminal_in_db(run: ExperimentRun, db: Session) -> Optional[str]:
+        row = (
+            db.query(ExperimentRun.status)
+            .filter(ExperimentRun.workspace_id == run.workspace_id, ExperimentRun.id == run.id)
+            .first()
+        )
+        if row and row[0] in {"completed", "failed", "cancelled"}:
+            return row[0]
+        return None
+
+    @staticmethod
+    def run_experiment(run: ExperimentRun, db: Session, already_claimed: bool = False) -> ExperimentRun:
         """Execute the experiment in a resource-bounded CPU worker subprocess."""
         start_time = time.perf_counter()
         live_log_path = os.path.join(_LIVE_LOGS_DIR, f"{run.id}.log")
@@ -235,16 +314,35 @@ class LocalExperimentRunner:
         except Exception:
             pass
 
-        with _PROCESS_LOCK:
-            _CANCELLED_RUNS.discard(run.id)
+        if not already_claimed:
+            with _PROCESS_LOCK:
+                _CANCELLED_RUNS.discard(run.id)
 
         try:
+            with _PROCESS_LOCK:
+                cancelled_before_start = run.id in _CANCELLED_RUNS
+            if cancelled_before_start or LocalExperimentRunner._is_terminal_in_db(run, db):
+                with _PROCESS_LOCK:
+                    _CANCELLED_RUNS.discard(run.id)
+                db.refresh(run)
+                if run.status not in {"completed", "failed", "cancelled"}:
+                    run.status = "cancelled"
+                    run.runtime_seconds = round(time.perf_counter() - start_time, 2)
+                    run.logs = (run.logs or "") + "\n[CANCELLED] Terminated by researcher."
+                    run.updated_at = datetime.now(timezone.utc)
+                    db.commit()
+                    db.refresh(run)
+                return run
+
             config = LocalExperimentRunner.validate_configuration(
                 run.configuration,
                 db=db,
                 workspace_id=run.workspace_id,
                 template_type=run.template_type,
             )
+            if LocalExperimentRunner._is_terminal_in_db(run, db):
+                db.refresh(run)
+                return run
             run.configuration = config
             run.status = "running"
             run.logs = f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] Starting isolated CPU worker...\n"
@@ -274,15 +372,26 @@ class LocalExperimentRunner:
                     "NUMEXPR_NUM_THREADS": "1",
                     "LOKY_MAX_CPU_COUNT": "1",
                 }
-                proc = subprocess.Popen(
-                    [sys.executable, "-m", "app.services.experiment_worker", in_path, out_path],
-                    cwd=os.getcwd(),
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
                 with _PROCESS_LOCK:
+                    if run.id in _CANCELLED_RUNS or LocalExperimentRunner._is_terminal_in_db(run, db):
+                        _CANCELLED_RUNS.discard(run.id)
+                        db.refresh(run)
+                        if run.status not in {"completed", "failed", "cancelled"}:
+                            run.status = "cancelled"
+                            run.runtime_seconds = round(time.perf_counter() - start_time, 2)
+                            run.logs = (run.logs or "") + "\n[CANCELLED] Terminated by researcher."
+                            run.updated_at = datetime.now(timezone.utc)
+                            db.commit()
+                            db.refresh(run)
+                        return run
+                    proc = subprocess.Popen(
+                        [sys.executable, "-m", "app.services.experiment_worker", in_path, out_path],
+                        cwd=os.getcwd(),
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
                     _RUNNING_PROCESSES[run.id] = proc
 
                 try:
@@ -302,6 +411,9 @@ class LocalExperimentRunner:
                     _CANCELLED_RUNS.discard(run.id)
 
                 if was_cancelled:
+                    if LocalExperimentRunner._is_terminal_in_db(run, db) in {"completed", "failed"}:
+                        db.refresh(run)
+                        return run
                     run.status = "cancelled"
                     run.runtime_seconds = round(time.perf_counter() - start_time, 2)
                     run.logs = LocalExperimentRunner.get_live_log_text(run.id) + "\n[CANCELLED] Terminated by researcher."
@@ -366,6 +478,10 @@ class LocalExperimentRunner:
                 "reproduction_status": repro_status,
                 "executed_at": datetime.now(timezone.utc).isoformat(),
             }
+
+            if LocalExperimentRunner._is_terminal_in_db(run, db):
+                db.refresh(run)
+                return run
 
             run.status = "completed"
             run.metrics = metrics
@@ -433,6 +549,10 @@ class LocalExperimentRunner:
             ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
             prior_logs = LocalExperimentRunner.get_live_log_text(run.id) or (run.logs or "")
             full_logs = f"{prior_logs}\n[{ts}] [ERROR:{err_cat}] {err_msg}".strip()
+
+            if LocalExperimentRunner._is_terminal_in_db(run, db):
+                db.refresh(run)
+                return run
 
             run.status = "failed"
             run.error_message = err_msg

@@ -89,7 +89,8 @@ def _build_regressor(model_type: str, cfg: Dict[str, Any]):
             random_state=seed,
             n_jobs=1,
         )
-    return Ridge(alpha=1.0)
+    alpha = float(cfg.get("alpha", 1.0))
+    return Ridge(alpha=alpha)
 
 
 def _build_classifier(model_type: str, cfg: Dict[str, Any]):
@@ -523,7 +524,8 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
                 sweep_vals = [15, 40, 80, 140]
                 sweep_key = "n_estimators"
                 if cfg["model_type"] == "ridge":
-                    sweep_vals = [1, 3, 6, 10]
+                    sweep_key = "alpha"
+                    sweep_vals = [0.01, 0.1, 1.0, 10.0]
                 best_mae = float("inf")
                 y_pred_enh = None
                 enh_ms = 0.0

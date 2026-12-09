@@ -180,39 +180,103 @@ def duplicate_workspace(workspace_id: str, db: Session = Depends(get_db)):
             error_message=r.error_message,
         ))
 
-    node_id_map: dict[str, str] = {}
-    for n in db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).all():
-        nid = f"node-{uuid.uuid4().hex[:10]}"
-        node_id_map[n.id] = nid
+    live_nodes = db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).all()
+    node_id_map: dict[str, str] = {n.id: f"node-{uuid.uuid4().hex[:10]}" for n in live_nodes}
+    for n in live_nodes:
+        nid = node_id_map[n.id]
         meta = dict(n.node_metadata or {})
         if isinstance(meta.get("paper_id"), int) and meta["paper_id"] in paper_id_map:
             meta["paper_id"] = paper_id_map[meta["paper_id"]]
         if isinstance(meta.get("run_id"), str) and meta["run_id"] in run_id_map:
             meta["run_id"] = run_id_map[meta["run_id"]]
+        if isinstance(meta.get("source_document_id"), str) and meta["source_document_id"] in node_id_map:
+            meta["source_document_id"] = node_id_map[meta["source_document_id"]]
+        remapped_parent = node_id_map.get(n.parent_id, n.parent_id) if n.parent_id else None
         db.add(CanvasNode(
             id=nid, workspace_id=new_id, node_type=n.node_type, title=n.title,
             summary=n.summary, status=n.status, source=n.source,
             position_x=n.position_x, position_y=n.position_y,
-            parent_id=n.parent_id, node_metadata=meta,
+            parent_id=remapped_parent, node_metadata=meta,
         ))
-    for e in db.query(CanvasEdge).filter(CanvasEdge.workspace_id == workspace_id).all():
+
+    live_edges = db.query(CanvasEdge).filter(CanvasEdge.workspace_id == workspace_id).all()
+    edge_id_map: dict[str, str] = {}
+    for e in live_edges:
+        eid = f"edge-{uuid.uuid4().hex[:10]}"
+        edge_id_map[e.id] = eid
         db.add(CanvasEdge(
-            id=f"edge-{uuid.uuid4().hex[:10]}", workspace_id=new_id,
+            id=eid, workspace_id=new_id,
             source=node_id_map.get(e.source, e.source), target=node_id_map.get(e.target, e.target),
+            source_handle=e.source_handle, target_handle=e.target_handle,
             label=e.label, edge_type=e.edge_type,
             rationale=e.rationale, supporting_evidence=list(e.supporting_evidence or []),
             approval_status=e.approval_status,
         ))
-    for snap in db.query(WorkspaceSnapshot).filter(WorkspaceSnapshot.workspace_id == workspace_id).all():
+
+    src_snapshots = db.query(WorkspaceSnapshot).filter(WorkspaceSnapshot.workspace_id == workspace_id).all()
+    snap_id_map: dict[str, str] = {s.id: f"snap-{uuid.uuid4().hex[:12]}" for s in src_snapshots}
+
+    def _remap_node_id(old_id: str) -> str:
+        if old_id not in node_id_map:
+            node_id_map[old_id] = f"node-{uuid.uuid4().hex[:10]}"
+        return node_id_map[old_id]
+
+    def _remap_edge_id(old_id: str) -> str:
+        if old_id not in edge_id_map:
+            edge_id_map[old_id] = f"edge-{uuid.uuid4().hex[:10]}"
+        return edge_id_map[old_id]
+
+    for snap in src_snapshots:
+        raw_data = snap.snapshot_data or {}
+        remapped_nodes = []
+        for sn in raw_data.get("nodes", []):
+            sn_copy = dict(sn)
+            if isinstance(sn_copy.get("id"), str):
+                sn_copy["id"] = _remap_node_id(sn_copy["id"])
+            sn_copy["workspace_id"] = new_id
+            if isinstance(sn_copy.get("parent_id"), str):
+                sn_copy["parent_id"] = _remap_node_id(sn_copy["parent_id"])
+            sn_meta = dict(sn_copy.get("node_metadata") or {})
+            if isinstance(sn_meta.get("paper_id"), int) and sn_meta["paper_id"] in paper_id_map:
+                sn_meta["paper_id"] = paper_id_map[sn_meta["paper_id"]]
+            if isinstance(sn_meta.get("run_id"), str) and sn_meta["run_id"] in run_id_map:
+                sn_meta["run_id"] = run_id_map[sn_meta["run_id"]]
+            if isinstance(sn_meta.get("source_document_id"), str):
+                sn_meta["source_document_id"] = _remap_node_id(sn_meta["source_document_id"])
+            sn_copy["node_metadata"] = sn_meta
+            remapped_nodes.append(sn_copy)
+
+        remapped_edges = []
+        for se in raw_data.get("edges", []):
+            se_copy = dict(se)
+            if isinstance(se_copy.get("id"), str):
+                se_copy["id"] = _remap_edge_id(se_copy["id"])
+            se_copy["workspace_id"] = new_id
+            if isinstance(se_copy.get("source"), str):
+                se_copy["source"] = _remap_node_id(se_copy["source"])
+            if isinstance(se_copy.get("target"), str):
+                se_copy["target"] = _remap_node_id(se_copy["target"])
+            remapped_edges.append(se_copy)
+
+        remapped_meta = dict(raw_data.get("metadata") or {})
+        if isinstance(remapped_meta.get("run_id"), str) and remapped_meta["run_id"] in run_id_map:
+            remapped_meta["run_id"] = run_id_map[remapped_meta["run_id"]]
+        if isinstance(remapped_meta.get("restoring_to_snapshot_id"), str) and remapped_meta["restoring_to_snapshot_id"] in snap_id_map:
+            remapped_meta["restoring_to_snapshot_id"] = snap_id_map[remapped_meta["restoring_to_snapshot_id"]]
+
         db.add(WorkspaceSnapshot(
-            id=f"snap-{uuid.uuid4().hex[:12]}",
+            id=snap_id_map[snap.id],
             workspace_id=new_id,
             event_type=snap.event_type,
             title=snap.title,
             description=snap.description,
             node_count=snap.node_count,
             edge_count=snap.edge_count,
-            snapshot_data=dict(snap.snapshot_data or {}),
+            snapshot_data={
+                "nodes": remapped_nodes,
+                "edges": remapped_edges,
+                "metadata": remapped_meta,
+            },
         ))
     db.commit()
     db.refresh(dup)

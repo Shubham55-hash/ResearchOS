@@ -146,6 +146,8 @@ class AgentController:
         agent, sel_reason = select(task.workspace_id, task.task_description, target_agent, db)
         existing_nodes = db.query(CanvasNode).filter(CanvasNode.workspace_id == task.workspace_id).all()
         tools = set(agent.configuration.get('allowed_tools', []))
+        if 'propose_node' not in tools:
+            raise ValueError('This agent is not allowed to propose findings')
 
         new_input = {
             **(task.task_input or {}),

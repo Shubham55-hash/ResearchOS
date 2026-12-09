@@ -674,9 +674,18 @@ def get_paper_pdf_file(workspace_id: str, paper_id: int, db: Session = Depends(g
     """Serve the original uploaded PDF for the embedded document reader."""
     verify_workspace(workspace_id, db)
     paper = db.query(Paper).filter(Paper.id == paper_id, Paper.workspace_id == workspace_id).first()
-    if not paper or not paper.local_pdf_path or not os.path.exists(paper.local_pdf_path):
+    if not paper or not paper.local_pdf_path:
         raise HTTPException(status_code=404, detail="Original PDF file is not available in local storage.")
-    return FileResponse(paper.local_pdf_path, media_type="application/pdf", filename=os.path.basename(paper.local_pdf_path))
+    from app.services.paper_analyst import UPLOAD_DIR
+    real_upload_dir = os.path.realpath(UPLOAD_DIR)
+    real_pdf_path = os.path.realpath(paper.local_pdf_path)
+    try:
+        in_upload_dir = os.path.commonpath([real_pdf_path, real_upload_dir]) == real_upload_dir
+    except ValueError:
+        in_upload_dir = False
+    if not in_upload_dir or not os.path.isfile(real_pdf_path):
+        raise HTTPException(status_code=404, detail="Original PDF file is not available in local storage.")
+    return FileResponse(real_pdf_path, media_type="application/pdf", filename=os.path.basename(real_pdf_path))
 
 
 @router.get("/{node_id}/reader")

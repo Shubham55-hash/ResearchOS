@@ -1,8 +1,11 @@
 import hashlib
+import ipaddress
 import os
 import re
+import socket
 import uuid
 from html.parser import HTMLParser
+from urllib.parse import urljoin, urlparse
 import httpx
 from typing import Dict, Any, Optional, List
 from app.services.pdf_extractor import PDFExtractor
@@ -96,6 +99,42 @@ class PaperAnalystService:
         }
 
     @staticmethod
+    def _validate_public_url(url: str) -> str:
+        """Ensure URL uses http(s) and resolves only to public, non-internal IP addresses."""
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError("Only http and https URLs are supported.")
+        hostname = parsed.hostname
+        if not hostname:
+            raise ValueError("URL must include a valid hostname.")
+        low_host = hostname.lower().rstrip(".")
+        if low_host in {"localhost"} or low_host.endswith(".localhost") or low_host.endswith(".local"):
+            raise ValueError("Importing from local or private network hosts is not allowed.")
+
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise ValueError(f"Could not resolve host '{hostname}'.") from exc
+
+        if not addr_infos:
+            raise ValueError(f"Could not resolve host '{hostname}'.")
+
+        for info in addr_infos:
+            ip_str = info[4][0]
+            ip = ipaddress.ip_address(ip_str)
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_multicast
+                or ip.is_reserved
+                or ip.is_unspecified
+            ):
+                raise ValueError("Importing from private or internal network addresses is not allowed.")
+        return url
+
+    @staticmethod
     def analyze_paper_url(url: str) -> Dict[str, Any]:
         # Handle arXiv URLs: convert /abs/ to /pdf/
         pdf_url = url.strip()
@@ -104,15 +143,30 @@ class PaperAnalystService:
         if not pdf_url.endswith(".pdf") and "arxiv.org" in pdf_url:
             pdf_url += ".pdf"
 
+        PaperAnalystService._validate_public_url(pdf_url)
+
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         }
-        with httpx.Client(timeout=30.0, follow_redirects=True, headers=headers) as client:
-            resp = client.get(pdf_url)
-            if resp.status_code != 200:
-                raise ValueError(f"Failed to fetch resource from URL (HTTP {resp.status_code})")
+        current_url = pdf_url
+        with httpx.Client(timeout=30.0, follow_redirects=False, headers=headers) as client:
+            resp = None
+            for _ in range(6):
+                resp = client.get(current_url)
+                if resp.status_code in {301, 302, 303, 307, 308}:
+                    location = resp.headers.get("location")
+                    if not location:
+                        break
+                    current_url = urljoin(current_url, location)
+                    PaperAnalystService._validate_public_url(current_url)
+                    continue
+                break
+            if resp is None or resp.status_code != 200:
+                status_code = resp.status_code if resp is not None else "unknown"
+                raise ValueError(f"Failed to fetch resource from URL (HTTP {status_code})")
             content_type = (resp.headers.get("content-type") or "").lower()
             file_bytes = resp.content
+        pdf_url = current_url
 
         is_pdf = "pdf" in content_type or file_bytes[:4] == b"%PDF" or pdf_url.lower().endswith(".pdf")
         if is_pdf:

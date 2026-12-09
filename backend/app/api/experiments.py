@@ -348,16 +348,31 @@ def execute_experiment_async(
 ):
     """Feature 26: Start approved experiment execution asynchronously for live SSE streaming."""
     verify_workspace(workspace_id, db)
-    run = get_run_or_404(workspace_id, run_id, db)
-    if run.status != "approved":
+    get_run_or_404(workspace_id, run_id, db)
+    run = LocalExperimentRunner.claim_approved_run(workspace_id, run_id, db)
+    if not run:
+        db.expire_all()
+        current = get_run_or_404(workspace_id, run_id, db)
         raise HTTPException(
             status_code=400,
-            detail=f"Experiment must be approved before execution. Current status is '{run.status}'.",
+            detail=f"Experiment must be approved before execution. Current status is '{current.status}'.",
         )
-    LocalExperimentRunner.run_experiment_async(workspace_id, run.id)
-    run.status = "running"
-    db.commit()
-    db.refresh(run)
+    try:
+        LocalExperimentRunner.run_experiment_async(workspace_id, run.id, claimed=True)
+    except Exception as exc:
+        db.query(ExperimentRun).filter(
+            ExperimentRun.workspace_id == workspace_id,
+            ExperimentRun.id == run_id,
+            ExperimentRun.status == "running",
+        ).update(
+            {
+                ExperimentRun.status: "approved",
+                ExperimentRun.updated_at: datetime.now(timezone.utc),
+            },
+            synchronize_session=False,
+        )
+        db.commit()
+        raise HTTPException(status_code=500, detail=f"Failed to dispatch experiment worker: {exc}") from exc
     return run
 
 
@@ -407,18 +422,38 @@ def cancel_experiment(
     """Cancel a proposed, approved, or running experiment."""
     verify_workspace(workspace_id, db)
     run = get_run_or_404(workspace_id, run_id, db)
-    if run.status in ["completed", "failed"]:
+    if run.status in {"completed", "failed"}:
         raise HTTPException(status_code=400, detail="Cannot cancel a finalized experiment.")
+    if run.status == "cancelled":
+        return run
 
     if run.status == "running":
         LocalExperimentRunner.cancel_running_experiment(run.id)
 
-    run.status = "cancelled"
-    ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
-    run.logs += f"[{ts}] Researcher cancelled experiment run.\n"
-    run.updated_at = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    ts = now.strftime("%H:%M:%S")
+    cancel_line = f"[{ts}] Researcher cancelled experiment run.\n"
+    updated = (
+        db.query(ExperimentRun)
+        .filter(
+            ExperimentRun.workspace_id == workspace_id,
+            ExperimentRun.id == run_id,
+            ExperimentRun.status.in_(["proposed", "approved", "running"]),
+        )
+        .update(
+            {
+                ExperimentRun.status: "cancelled",
+                ExperimentRun.logs: (run.logs or "") + cancel_line,
+                ExperimentRun.updated_at: now,
+            },
+            synchronize_session=False,
+        )
+    )
     db.commit()
-    db.refresh(run)
+    db.expire_all()
+    run = get_run_or_404(workspace_id, run_id, db)
+    if updated == 0 and run.status in {"completed", "failed"}:
+        raise HTTPException(status_code=400, detail="Cannot cancel a finalized experiment.")
     return run
 
 
