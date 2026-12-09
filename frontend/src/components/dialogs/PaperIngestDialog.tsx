@@ -30,6 +30,7 @@ export const PaperIngestDialog: React.FC = () => {
     addTimelineEvent,
     setViewMode,
     setFocusedNodeId,
+    setDocumentReaderNodeId,
   } = useWorkspaceStore();
 
   const [activeTab, setActiveTab] = useState<'upload' | 'url'>('upload');
@@ -305,10 +306,22 @@ export const PaperIngestDialog: React.FC = () => {
         <div className="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
           {/* Header Summary */}
           <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200/90">
+            {result.is_duplicate && (
+              <div className="mb-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                Duplicate file detected (matching SHA-256 checksum). Reused existing workspace document without creating duplicates.
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2 mb-1.5">
-              <Badge variant="teal" size="sm">
-                {paperQuestionId ? 'Paper linked to your question' : 'Paper imported'}
-              </Badge>
+              <div className="flex items-center gap-1.5">
+                <Badge variant="teal" size="sm">
+                  {result.is_duplicate ? 'Existing paper reused' : paperQuestionId ? 'Paper linked to your question' : 'Paper imported'}
+                </Badge>
+                {result.document_classification && (
+                  <Badge variant="slate" size="sm" className="capitalize">
+                    {result.document_classification.replace(/_/g, ' ')}
+                  </Badge>
+                )}
+              </div>
               <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
                 <span>{result.analysis.pages_count} pages</span>
                 <span>•</span>
@@ -472,6 +485,22 @@ export const PaperIngestDialog: React.FC = () => {
           {/* Footer View On Canvas Button */}
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
             {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
+            {result.paper_node_id && (
+              <Button
+                variant="outline"
+                size="sm"
+                icon={<BookOpen className="h-3.5 w-3.5" />}
+                disabled={convertingClaimId !== null}
+                onClick={() => {
+                  const nodeId = result.paper_node_id;
+                  handleClose();
+                  setViewMode('graph');
+                  setDocumentReaderNodeId(nodeId);
+                }}
+              >
+                Open Reader &amp; Q&amp;A
+              </Button>
+            )}
             <Button
               variant={paperQuestionId ? 'outline' : 'primary'}
               size="sm"

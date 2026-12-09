@@ -18,6 +18,9 @@ import {
   ExperimentRunResponse,
   ExperimentProposePayload,
   ExperimentPassport,
+  DatasetResponse,
+  DatasetValidationResponse,
+  ExperimentComparisonResponse,
   WorkspaceSnapshot,
   ResearchDNALineageResponse,
   EvidenceConflict,
@@ -30,7 +33,13 @@ import {
   AgentTrustScore,
   ShareLinkResponse,
   SharedWorkspaceResponse,
-  ImportBundleResult
+  ImportBundleResult,
+  DocumentReaderResponse,
+  DocumentQAResponse,
+  ResearchGapProposal,
+  HypothesisProposal,
+  CopilotContextResponse,
+  CopilotChatResponse
 } from '../types/api';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
@@ -62,6 +71,84 @@ class ApiClient {
     return this.request<T>(`/api/v1/workspaces/${workspaceId}/papers/${nodeId}/extract-facts`, {
       method: 'POST',
       body: JSON.stringify({ apply, selected_facts: selectedFacts }),
+    });
+  }
+
+  async getDocumentReader(workspaceId: string, nodeId: string): Promise<DocumentReaderResponse> {
+    return this.request<DocumentReaderResponse>(`/api/v1/workspaces/${workspaceId}/papers/${nodeId}/reader`);
+  }
+
+  async askDocumentQuestion(workspaceId: string, nodeId: string, question: string): Promise<DocumentQAResponse> {
+    return this.request<DocumentQAResponse>(`/api/v1/workspaces/${workspaceId}/papers/${nodeId}/ask`, {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    });
+  }
+
+  resolveUrl(path: string): string {
+    return `${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
+  }
+
+  // Research Reasoning & Copilot (Features 16-18)
+  async identifyResearchGaps(workspaceId: string): Promise<{ proposals: ResearchGapProposal[]; analysis_mode: string; message?: string }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/research/gaps`, {
+      method: 'POST',
+    });
+  }
+
+  async approveResearchQuestion(
+    workspaceId: string,
+    payload: { question: string; identified_gap?: string; suggested_investigation?: string; source_ids?: string[] }
+  ): Promise<{ node: CanvasNodeResponse; reused: boolean }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/research/questions/approve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async proposeHypotheses(
+    workspaceId: string,
+    payload: { question_id?: string | null; evidence_ids?: string[] }
+  ): Promise<{ proposals: HypothesisProposal[]; analysis_mode: string; message?: string }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/research/hypotheses/propose`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async approveHypothesis(
+    workspaceId: string,
+    payload: {
+      title: string;
+      statement: string;
+      independent_variable?: string;
+      dependent_variable?: string;
+      controlled_conditions?: string;
+      validation_method?: string;
+      rationale?: string;
+      question_id?: string | null;
+      evidence_ids?: string[];
+    }
+  ): Promise<{ node: CanvasNodeResponse; reused: boolean }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/research/hypotheses/approve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getCopilotContext(workspaceId: string, selectedNodeId?: string | null): Promise<CopilotContextResponse> {
+    const q = selectedNodeId ? `?selected_node_id=${encodeURIComponent(selectedNodeId)}` : '';
+    return this.request(`/api/v1/workspaces/${workspaceId}/copilot/context${q}`);
+  }
+
+  async copilotChat(
+    workspaceId: string,
+    message: string,
+    selectedNodeId?: string | null
+  ): Promise<CopilotChatResponse> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/copilot/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ message, selected_node_id: selectedNodeId || null }),
     });
   }
   private baseUrl: string;
@@ -111,8 +198,20 @@ class ApiClient {
   }
 
   // Workspaces
-  async listWorkspaces(): Promise<WorkspaceResponse[]> {
-    return this.request<WorkspaceResponse[]>('/api/v1/workspaces');
+  async listWorkspaces(includeArchived = false): Promise<WorkspaceResponse[]> {
+    return this.request<WorkspaceResponse[]>(`/api/v1/workspaces${includeArchived ? '?include_archived=true' : ''}`);
+  }
+
+  async duplicateWorkspace(id: string): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>(`/api/v1/workspaces/${id}/duplicate`, {
+      method: 'POST',
+    });
+  }
+
+  async archiveWorkspace(id: string, archived = true): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>(`/api/v1/workspaces/${id}/archive?archived=${archived ? 'true' : 'false'}`, {
+      method: 'POST',
+    });
   }
 
   async createWorkspace(payload: WorkspaceCreatePayload): Promise<WorkspaceResponse> {
@@ -266,6 +365,44 @@ class ApiClient {
     });
   }
 
+  async redirectAgentTask(workspaceId: string, taskId: string, targetAgent: string, reason?: string): Promise<AgentTaskResponse> {
+    return this.request<AgentTaskResponse>(`/api/v1/workspaces/${workspaceId}/agents/tasks/${taskId}/redirect`, {
+      method: 'POST',
+      body: JSON.stringify({ target_agent: targetAgent, reason }),
+    });
+  }
+
+  async orchestrateAgentTeam(workspaceId: string, objective: string, nodeId?: string): Promise<any> {
+    return this.request<any>(`/api/v1/workspaces/${workspaceId}/agents/orchestrate`, {
+      method: 'POST',
+      body: JSON.stringify({ objective, node_id: nodeId }),
+    });
+  }
+
+  async listWorkspaceActivity(workspaceId: string): Promise<Array<{ id: string; actor: string; event_type: string; summary: string; status: string; created_at: string }>> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/agents/activity`);
+  }
+
+  async editTeamAgent(workspaceId: string, agentId: string, payload: { role?: string; instructions?: string; capabilities?: string[] }): Promise<any> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/team/${agentId}/edit`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async proposeTeamEvolution(workspaceId: string): Promise<any> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/team/evolve/propose`, {
+      method: 'POST',
+    });
+  }
+
+  async submitTaskFeedback(workspaceId: string, taskId: string, payload: { quality: number; text?: string; corrections?: number }): Promise<any> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/team/tasks/${taskId}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   // Experiment Execution
   async listExperiments(workspaceId: string): Promise<ExperimentRunResponse[]> {
     return this.request<ExperimentRunResponse[]>(`/api/v1/workspaces/${workspaceId}/experiments`);
@@ -300,6 +437,121 @@ class ApiClient {
     });
   }
 
+  async runExperimentAsync(workspaceId: string, runId: string): Promise<ExperimentRunResponse> {
+    return this.request<ExperimentRunResponse>(`/api/v1/workspaces/${workspaceId}/experiments/${runId}/run-async`, {
+      method: 'POST',
+    });
+  }
+
+  getExperimentStreamUrl(workspaceId: string, runId: string): string {
+    return `${this.baseUrl}/api/v1/workspaces/${workspaceId}/experiments/${runId}/stream`;
+  }
+
+  async compareExperiments(
+    workspaceId: string,
+    baselineRunId: string,
+    candidateRunId: string
+  ): Promise<ExperimentComparisonResponse> {
+    const params = new URLSearchParams({
+      baseline_run_id: baselineRunId,
+      candidate_run_id: candidateRunId,
+    });
+    return this.request<ExperimentComparisonResponse>(
+      `/api/v1/workspaces/${workspaceId}/experiments/compare?${params.toString()}`
+    );
+  }
+
+  async proposeWhatIf(
+    workspaceId: string,
+    runId: string,
+    question: string
+  ): Promise<{
+    baseline_id: string;
+    changed_parameters: Record<string, { from: any; to: any }>;
+    expected_purpose: string;
+    run: ExperimentRunResponse;
+  }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/experiments/${runId}/what-if`, {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    });
+  }
+
+  async recoverExperiment(
+    workspaceId: string,
+    runId: string,
+    applyFix: boolean = false
+  ): Promise<{
+    failure_node_id: string;
+    category: string;
+    suggested_fix?: string;
+    proposed_configuration: Record<string, any>;
+    applied: boolean;
+    fix_node_id?: string;
+    retry_run_id?: string;
+  }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/experiments/${runId}/recover?apply_fix=${applyFix}`, {
+      method: 'POST',
+    });
+  }
+
+  async proposeReproduction(
+    workspaceId: string,
+    payload: { paper_id: string; model_override?: string; dataset_id?: string }
+  ): Promise<{ plan: Record<string, any>; run: ExperimentRunResponse }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/experiments/reproduce`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  // Feature 24: Dataset Management
+  async listDatasets(workspaceId: string): Promise<DatasetResponse[]> {
+    return this.request<DatasetResponse[]>(`/api/v1/workspaces/${workspaceId}/datasets`);
+  }
+
+  async registerDefaultDataset(workspaceId: string): Promise<DatasetResponse> {
+    return this.request<DatasetResponse>(`/api/v1/workspaces/${workspaceId}/datasets/register-default`, {
+      method: 'POST',
+    });
+  }
+
+  async uploadDataset(workspaceId: string, file: File): Promise<DatasetResponse> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${this.baseUrl}/api/v1/workspaces/${workspaceId}/datasets/upload`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(errData.detail || `Upload failed: ${res.status}`);
+    }
+    return res.json();
+  }
+
+  async updateDatasetSchema(
+    workspaceId: string,
+    datasetId: string,
+    payload: { default_target?: string; default_features?: string[] }
+  ): Promise<DatasetResponse> {
+    return this.request<DatasetResponse>(`/api/v1/workspaces/${workspaceId}/datasets/${datasetId}/schema`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async validateDataset(
+    workspaceId: string,
+    datasetId: string,
+    payload: { template_type: string; target_column?: string; feature_columns?: string[] }
+  ): Promise<DatasetValidationResponse> {
+    return this.request<DatasetValidationResponse>(`/api/v1/workspaces/${workspaceId}/datasets/${datasetId}/validate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   async cancelExperiment(workspaceId: string, runId: string): Promise<ExperimentRunResponse> {
     return this.request<ExperimentRunResponse>(`/api/v1/workspaces/${workspaceId}/experiments/${runId}/cancel`, {
       method: 'POST',
@@ -317,6 +569,23 @@ class ApiClient {
     created_at: string;
   }> {
     return this.request(`/api/v1/workspaces/${workspaceId}/experiments/${runId}/passport`);
+  }
+
+  async rerunFromPassport(workspaceId: string, runId: string): Promise<ExperimentRunResponse> {
+    return this.request<ExperimentRunResponse>(`/api/v1/workspaces/${workspaceId}/experiments/${runId}/rerun`, {
+      method: 'POST',
+    });
+  }
+
+  async getComprehensiveMemorySummary(workspaceId: string): Promise<Record<string, any[]>> {
+    return this.request<Record<string, any[]>>(`/api/v1/workspaces/${workspaceId}/intelligence/memory/summary`);
+  }
+
+  async generateRecommendations(workspaceId: string): Promise<ExperimentRecommendation[]> {
+    return this.request<ExperimentRecommendation[]>(
+      `/api/v1/workspaces/${workspaceId}/intelligence/recommendations/generate`,
+      { method: 'POST' }
+    );
   }
 
   // Research DNA & Time Machine Snapshots
@@ -451,6 +720,16 @@ class ApiClient {
     return res.text();
   }
 
+  async exportReportHtml(workspaceId: string): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/api/v1/workspaces/${workspaceId}/export/report.html`);
+    if (!res.ok) throw new Error('Failed to export HTML report');
+    return res.text();
+  }
+
+  async exportReportJson(workspaceId: string): Promise<any> {
+    return this.request<any>(`/api/v1/workspaces/${workspaceId}/export/report.json`);
+  }
+
   async exportBibliography(workspaceId: string): Promise<string> {
     const res = await fetch(`${this.baseUrl}/api/v1/workspaces/${workspaceId}/export/bibliography`);
     if (!res.ok) throw new Error('Failed to export bibliography');
@@ -495,8 +774,28 @@ class ApiClient {
     });
   }
 
+  async listShareLinks(workspaceId: string): Promise<Array<{ share_token: string; workspace_id: string; revoked: boolean; read_only_path: string; created_at?: string }>> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/share/links`);
+  }
+
+  async revokeShareLink(workspaceId: string, shareToken: string): Promise<{ share_token: string; revoked: boolean }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/share/links/${encodeURIComponent(shareToken)}/revoke`, {
+      method: 'POST',
+    });
+  }
+
   async getSharedWorkspace(shareToken: string): Promise<SharedWorkspaceResponse> {
     return this.request<SharedWorkspaceResponse>(`/api/v1/workspaces/shared/${encodeURIComponent(shareToken)}`);
+  }
+
+  async getMobileSummary(workspaceId: string): Promise<{
+    workspace: { id: string; name: string; domain: string; description?: string };
+    active_experiments: Array<any>;
+    pending_approvals: Array<any>;
+    failure_alerts: Array<any>;
+    recent_activity: Array<any>;
+  }> {
+    return this.request(`/api/v1/workspaces/${workspaceId}/mobile-summary`);
   }
 }
 

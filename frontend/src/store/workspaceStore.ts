@@ -42,6 +42,7 @@ interface WorkspaceState {
   isOrganizationDialogOpen: boolean;
   isAgentTeamDialogOpen: boolean;
   isMobileMonitorOpen: boolean;
+  documentReaderNodeId: string | null;
   viewMode: ViewMode;
   selectedTopicId: string | null;
   focusedNodeId: string | null;
@@ -55,10 +56,12 @@ interface WorkspaceState {
   graphRefreshTrigger: number;
 
   // Actions
-  loadWorkspaces: () => Promise<void>;
+  loadWorkspaces: (includeArchived?: boolean) => Promise<void>;
   setActiveWorkspace: (id: string) => void;
   createWorkspace: (data: { name: string; description: string; domain: string }) => Promise<WorkspaceResponse>;
   deleteWorkspace: (id: string) => Promise<void>;
+  duplicateWorkspace: (id: string) => Promise<WorkspaceResponse>;
+  archiveWorkspace: (id: string, archived?: boolean) => Promise<void>;
   renameWorkspace: (id: string, name: string, description?: string, domain?: string) => Promise<WorkspaceResponse>;
   setViewMode: (mode: ViewMode) => void;
   setSelectedTopicId: (topicId: string | null) => void;
@@ -81,6 +84,7 @@ interface WorkspaceState {
   setOrganizationDialogOpen: (open: boolean) => void;
   setAgentTeamDialogOpen: (open: boolean) => void;
   setMobileMonitorOpen: (open: boolean) => void;
+  setDocumentReaderNodeId: (nodeId: string | null) => void;
   triggerGraphRefresh: () => void;
   setInspectorOpen: (open: boolean) => void;
   setSelectedItem: (item: SelectedItem | null) => void;
@@ -90,7 +94,27 @@ interface WorkspaceState {
   addTimelineEvent: (event: Omit<AgentLogEvent, 'id' | 'timestamp'>) => void;
 }
 
+const ACTIVE_WS_STORAGE_KEY = 'researchos_active_workspace_id';
+
+function saveLastActiveWorkspace(id: string) {
+  try {
+    if (id) localStorage.setItem(ACTIVE_WS_STORAGE_KEY, id);
+    else localStorage.removeItem(ACTIVE_WS_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getLastActiveWorkspace(): string {
+  try {
+    return localStorage.getItem(ACTIVE_WS_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
 function workspaceSelection(activeWorkspaceId: string) {
+  saveLastActiveWorkspace(activeWorkspaceId);
   return {
     activeWorkspaceId,
     selectedItem: null,
@@ -99,6 +123,7 @@ function workspaceSelection(activeWorkspaceId: string) {
     viewMode: 'overview' as const,
     isPaperIngestDialogOpen: false,
     paperQuestionId: null,
+    documentReaderNodeId: null,
     selectedTopicId: null,
     focusedNodeId: null,
     activeExperimentRunId: null,
@@ -132,6 +157,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   isOrganizationDialogOpen: false,
   isAgentTeamDialogOpen: false,
   isMobileMonitorOpen: false,
+  documentReaderNodeId: null,
   viewMode: 'overview',
   selectedTopicId: null,
   focusedNodeId: null,
@@ -144,17 +170,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   timelineEvents: [],
   graphRefreshTrigger: 0,
 
-  loadWorkspaces: async () => {
+  loadWorkspaces: async (includeArchived = false) => {
     set({ workspaceLoadStatus: 'loading' });
     try {
-      const list = await apiClient.listWorkspaces();
-      set((state) => ({
-        workspaces: list,
-        workspaceLoadStatus: 'ready',
-        ...(!list.some((workspace) => workspace.id === state.activeWorkspaceId)
-          ? workspaceSelection(list[0]?.id ?? '')
-          : {}),
-      }));
+      const list = await apiClient.listWorkspaces(includeArchived);
+      const savedId = getLastActiveWorkspace();
+      set((state) => {
+        const currentOk = list.some((workspace) => workspace.id === state.activeWorkspaceId);
+        const savedOk = !currentOk && savedId && list.some((workspace) => workspace.id === savedId);
+        const fallbackId = savedOk ? savedId : (list[0]?.id ?? '');
+        return {
+          workspaces: list,
+          workspaceLoadStatus: 'ready',
+          ...(!currentOk ? workspaceSelection(fallbackId) : {}),
+        };
+      });
     } catch (err: unknown) {
       console.error('Failed to load workspaces from backend:', err);
       set({ workspaceLoadStatus: 'error' });
@@ -165,6 +195,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (id !== get().activeWorkspaceId && get().workspaces.some((workspace) => workspace.id === id)) {
       set(workspaceSelection(id));
     }
+  },
+
+  duplicateWorkspace: async (id: string) => {
+    const dup = await apiClient.duplicateWorkspace(id);
+    set((state) => ({
+      workspaces: [dup, ...state.workspaces],
+      ...workspaceSelection(dup.id),
+      workspaceLoadStatus: 'ready',
+    }));
+    return dup;
+  },
+
+  archiveWorkspace: async (id: string, archived = true) => {
+    await apiClient.archiveWorkspace(id, archived);
+    await get().loadWorkspaces(false);
   },
 
   createWorkspace: async ({ name, description, domain }) => {
@@ -252,6 +297,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setOrganizationDialogOpen: (isOrganizationDialogOpen) => set({ isOrganizationDialogOpen }),
   setAgentTeamDialogOpen: (isAgentTeamDialogOpen) => set({ isAgentTeamDialogOpen }),
   setMobileMonitorOpen: (isMobileMonitorOpen) => set({ isMobileMonitorOpen }),
+  setDocumentReaderNodeId: (documentReaderNodeId) => set({ documentReaderNodeId }),
   triggerGraphRefresh: () => set((state) => ({ graphRefreshTrigger: state.graphRefreshTrigger + 1 })),
   setInspectorOpen: (isInspectorOpen) => set({ isInspectorOpen }),
   setSelectedItem: (selectedItem) =>

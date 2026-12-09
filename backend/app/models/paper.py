@@ -15,5 +15,10 @@ class Paper(BaseModel):
     source_url = Column(String(1000), nullable=True)
     local_pdf_path = Column(String(1000), nullable=True)
     publication_year = Column(Integer, nullable=True)
+    checksum = Column(String(64), nullable=True, index=True)
+    page_count = Column(Integer, default=1, nullable=False)
+    document_classification = Column(String(50), default="research_paper", nullable=False)
+    import_status = Column(String(50), default="imported", nullable=False)
+    pages_text = Column(JSON, default=list, nullable=False)
     metadata_info = Column(JSON, default=dict, nullable=False)
 

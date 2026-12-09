@@ -18,6 +18,36 @@ def searchable_text(node, paper=None):
     return " ".join(parts)
 
 
+def _infer_relationship_type(source, target) -> tuple[str, str]:
+    """Infer a semantically meaningful relationship label and direction from node types and content."""
+    st = (source.node_type or "").lower()
+    tt = (target.node_type or "").lower()
+    pair = (st, tt)
+    if pair in {("paper", "evidence"), ("document", "evidence"), ("webpage", "evidence")}:
+        return "provides", "Source document provides extracted evidence."
+    if pair in {("evidence", "paper"), ("evidence", "document"), ("evidence", "webpage")}:
+        return "derived_from", "Evidence was extracted from source document."
+    if pair == ("question", "hypothesis"):
+        return "motivates", "Research question motivates this testable hypothesis."
+    if pair == ("hypothesis", "question"):
+        return "addresses", "Hypothesis addresses this research question."
+    if pair == ("evidence", "hypothesis"):
+        return "supports", "Evidence relates directly to hypothesis variables."
+    if pair == ("hypothesis", "evidence"):
+        return "supported_by", "Hypothesis references this evidence."
+    if pair == ("experiment", "hypothesis"):
+        return "tests", "Experiment tests this hypothesis."
+    if pair == ("experiment", "dataset"):
+        return "uses", "Experiment evaluates on this dataset."
+    if pair == ("experiment", "result"):
+        return "produces", "Experiment produces measured result."
+    if pair == ("fix", "failure"):
+        return "resolves", "Fix addresses recorded failure."
+    if pair == ("experiment", "experiment"):
+        return "extends", "Experiment builds on prior experimental setup."
+    return "related to", "Shared domain vocabulary across items."
+
+
 def suggest_organization(workspace_id, db):
     nodes = db.query(CanvasNode).filter_by(workspace_id=workspace_id).order_by(CanvasNode.id).all()
     nodes = [n for n in nodes if n.node_type != "topic"]
@@ -33,6 +63,8 @@ def suggest_organization(workspace_id, db):
         "corp", "company", "document", "report", "paper", "page", "section", "table",
         "figure", "abstract", "summary", "data", "study", "research", "analysis",
         "using", "based", "results", "new", "model", "method", "approach",
+        "introduction", "conclusion", "proposed", "evaluated", "evaluation",
+        "experiment", "experiments", "work", "paper", "shown", "show", "use", "used",
     }
     vectorizer = TfidfVectorizer(stop_words=list(ENGLISH_STOP_WORDS | extra_stops), max_features=5000, sublinear_tf=True)
     try:
@@ -71,15 +103,18 @@ def suggest_organization(workspace_id, db):
                 continue
             shared = vectors[i].multiply(vectors[j]).toarray()[0]
             keywords = [str(terms[k]) for k in shared.argsort()[::-1][:5] if shared[k] > 0]
+            if not keywords:
+                continue
             merged = groups[source.id] | groups[target.id]
             for member in merged:
                 groups[member] = merged
             if frozenset((source.id, target.id)) not in linked:
+                rel_label, rel_reason = _infer_relationship_type(source, target)
                 add("relationship", [source.id, target.id], {
                     "source": source.id, "target": target.id, "node_ids": [source.id, target.id],
-                    "title": f"{source.title} ↔ {target.title}", "relationship": "related to",
-                    "similarity": round(similarity, 4), "keywords": keywords,
-                    "explanation": "Shared vocabulary: " + ", ".join(keywords) + ". This does not establish support or contradiction.",
+                    "title": f"{source.title} ↔ {target.title}", "relationship": rel_label,
+                    "similarity": round(similarity, 4), "confidence": round(similarity, 4), "keywords": keywords,
+                    "explanation": f"{rel_reason} Shared concepts: {', '.join(keywords)}. Review before accepting.",
                     "evidence": [{"node_id": n.id, "excerpt": (n.summary or n.title)[:250]} for n in [source, target]],
                 })
     seen_groups = set()
@@ -91,9 +126,12 @@ def suggest_organization(workspace_id, db):
         indexes = [i for i, n in enumerate(nodes) if n.id in group]
         weights = vectors[indexes].mean(axis=0).A1
         keywords = [str(terms[k]) for k in weights.argsort()[::-1][:5] if weights[k] > 0]
+        if not keywords:
+            continue
         pair_scores = [float(similarities[i, j]) for i in indexes for j in indexes if i < j]
+        avg_sim = round(sum(pair_scores) / len(pair_scores), 4) if pair_scores else 0.0
         add("topic", group, {"title": " / ".join(keywords[:3]).title(), "node_ids": list(key),
-            "keywords": keywords, "similarity": round(sum(pair_scores) / len(pair_scores), 4),
-            "color": "teal", "explanation": "Suggested from shared vocabulary. Review membership before accepting."})
+            "keywords": keywords, "similarity": avg_sim, "confidence": avg_sim,
+            "color": "teal", "explanation": "Suggested from shared scientific concepts. Review membership before accepting."})
     db.commit()
     return proposals

@@ -21,12 +21,17 @@ class PaperResponse(BaseModel):
 
     id: int
     paper_node_id: str
-    question_node_id: str
+    question_node_id: Optional[str] = None
     title: str
     authors: List[str]
     abstract: Optional[str] = None
     local_pdf_path: Optional[str] = None
     source_url: Optional[str] = None
     publication_year: Optional[int] = None
+    checksum: Optional[str] = None
+    page_count: int = 1
+    document_classification: str = "research_paper"
+    import_status: str = "imported"
+    is_duplicate: bool = False
     analysis: PaperAnalysisResult
     created_at: datetime

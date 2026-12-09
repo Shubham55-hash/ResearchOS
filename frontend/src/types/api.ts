@@ -29,6 +29,7 @@ export interface WorkspaceResponse {
   name: string;
   description?: string | null;
   domain: string;
+  is_archived?: boolean;
   nodes_count: number;
   experiments_count: number;
   created_at: string;
@@ -44,19 +45,20 @@ export interface WorkspaceCreatePayload {
 
 export type ResearchNodeType = 
   | 'paper'
+  | 'document'
   | 'question'
   | 'hypothesis'
   | 'dataset'
   | 'code'
+  | 'notebook'
+  | 'evidence'
   | 'note'
   | 'experiment'
   | 'result'
-  | 'topic'
-  | 'webpage'
-  | 'notebook'
-  | 'evidence'
   | 'failure'
   | 'fix'
+  | 'topic'
+  | 'webpage'
   | 'agent_finding';
 
 export interface CanvasNodeData {
@@ -132,6 +134,9 @@ export interface CanvasEdgeCreatePayload {
   target_handle?: string;
   label?: string;
   edge_type?: string;
+  rationale?: string;
+  supporting_evidence?: string[];
+  approval_status?: string;
 }
 
 export interface GraphStateResponse {
@@ -173,15 +178,100 @@ export interface PaperAnalysisResult {
 export interface PaperResponse {
   id: number;
   paper_node_id: string;
-  question_node_id: string;
+  question_node_id?: string | null;
   title: string;
   authors: string[];
   abstract?: string | null;
   local_pdf_path?: string | null;
   source_url?: string | null;
   publication_year?: number | null;
+  checksum?: string | null;
+  page_count?: number;
+  document_classification?: string;
+  import_status?: string;
+  is_duplicate?: boolean;
   analysis: PaperAnalysisResult;
   created_at: string;
+}
+
+export interface DocumentReaderResponse {
+  node_id: string;
+  paper_id: number | null;
+  title: string;
+  source_url?: string | null;
+  has_pdf: boolean;
+  pdf_path?: string | null;
+  page_count: number;
+  pages: Array<{ page: number; text: string; char_count?: number }>;
+  raw_text: string;
+  highlights: Array<{ node_id: string; title: string; excerpt: string; page_reference: string }>;
+}
+
+export interface DocumentQAResponse {
+  supported: boolean;
+  answer: string;
+  citations: Array<{ page: number; excerpt: string }>;
+  analysis_mode: string;
+}
+
+export interface ResearchGapProposal {
+  id: string;
+  question: string;
+  identified_gap: string;
+  suggested_investigation: string;
+  source_references: Array<{ node_id: string; title: string }>;
+  caveat: string;
+  analysis_mode: string;
+}
+
+export interface HypothesisProposal {
+  id: string;
+  title: string;
+  statement: string;
+  independent_variable: string;
+  dependent_variable: string;
+  controlled_conditions: string;
+  validation_method: string;
+  rationale: string;
+  question_id?: string | null;
+  evidence_ids: string[];
+  is_verified_finding: boolean;
+  analysis_mode: string;
+}
+
+export interface CopilotContextResponse {
+  workspace_id: string;
+  workspace_name: string;
+  objective: string;
+  selected_node: {
+    id: string;
+    node_type: string;
+    title: string;
+    summary?: string;
+    status: string;
+  } | null;
+  workflow: any;
+  pending_approvals: {
+    agent_tasks: Array<{ id: string; agent: string; description: string }>;
+    experiments: Array<{ id: string; name: string }>;
+    organization: Array<{ id: string; kind: string; title: string }>;
+    total: number;
+  };
+  relevant_memories: Array<{
+    id: string;
+    experiment_name: string;
+    outcome: string;
+    summary: string;
+  }>;
+  conflicts_count: number;
+}
+
+export interface CopilotChatResponse {
+  reply: string;
+  analysis_mode: string;
+  grounded_sources: Array<{ id: string; node_type: string; title: string }>;
+  proposed_actions: Array<{ key: string; label: string; target_id?: string | null }>;
+  context: CopilotContextResponse;
 }
 
 export interface ClaimToNodePayload {
@@ -271,10 +361,14 @@ export interface PredictionPoint {
 }
 
 export interface ExperimentMetrics {
+  task_type?: string;
+  unit?: string;
   baseline_model: string;
   enhanced_model: string;
   baseline_mae_mw: number;
   enhanced_mae_mw: number;
+  baseline_mae?: number;
+  enhanced_mae?: number;
   mae_improvement_pct: number;
   baseline_rmse_mw: number;
   enhanced_rmse_mw: number;
@@ -283,10 +377,70 @@ export interface ExperimentMetrics {
   enhanced_r2: number;
   baseline_mape_pct: number;
   enhanced_mape_pct: number;
+  baseline_accuracy?: number;
+  enhanced_accuracy?: number;
+  accuracy_improvement_pct?: number;
+  baseline_f1?: number;
+  enhanced_f1?: number;
+  enhanced_precision?: number;
+  enhanced_recall?: number;
+  classes?: string[];
+  comparison_items?: Array<Record<string, any>>;
+  analysis?: {
+    hypothesis_supported: boolean;
+    conclusion: string;
+    limitations: string[];
+  };
   train_samples: number;
   test_samples: number;
   baseline_train_time_ms: number;
   enhanced_train_time_ms: number;
+}
+
+export interface DatasetColumnInfo {
+  name: string;
+  dtype: string;
+  missing_count: number;
+  missing_pct: number;
+  unique_count: number;
+  sample_values: any[];
+}
+
+export interface DatasetResponse {
+  id: string;
+  workspace_id: string;
+  name: string;
+  file_path: string;
+  checksum: string;
+  version: number;
+  row_count: number;
+  column_count: number;
+  columns: DatasetColumnInfo[];
+  default_target?: string | null;
+  default_features: string[];
+  preview_rows: Array<Record<string, any>>;
+  is_builtin: boolean;
+  is_duplicate?: boolean;
+  created_at?: string | null;
+}
+
+export interface DatasetValidationResponse {
+  compatible: boolean;
+  issues: string[];
+  warnings: string[];
+  resolved_target?: string | null;
+  resolved_features: string[];
+  row_count: number;
+  checksum: string;
+}
+
+export interface ExperimentComparisonResponse {
+  baseline_run_id: string;
+  candidate_run_id: string;
+  compatible: boolean;
+  warnings: string[];
+  deltas: Record<string, any>;
+  scientific_interpretation: string;
 }
 
 export interface ExperimentPassport {

@@ -9,7 +9,8 @@ import {
   Terminal,
   BarChart3,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Play
 } from 'lucide-react';
 import { Dialog } from '../ui/Dialog';
 import { Button } from '../ui/Button';
@@ -41,6 +42,7 @@ export const ExperimentPassportDialog: React.FC = () => {
   } | null>(null);
 
   const [copied, setCopied] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
 
   useEffect(() => {
     if (isPassportDialogOpen && activeWorkspaceId && passportRunId) {
@@ -68,6 +70,23 @@ export const ExperimentPassportDialog: React.FC = () => {
     navigator.clipboard.writeText(JSON.stringify(passportData.passport, null, 2));
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleRerunSaved = async () => {
+    if (!activeWorkspaceId || !passportData) return;
+    setRerunning(true);
+    setError(null);
+    try {
+      const rerun = await apiClient.rerunFromPassport(activeWorkspaceId, passportData.id);
+      useWorkspaceStore.getState().triggerGraphRefresh();
+      setActiveExperimentRunId(rerun.id);
+      setPassportDialogOpen(false);
+      setExperimentDialogOpen(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to queue saved configuration rerun.');
+    } finally {
+      setRerunning(false);
+    }
   };
 
   const passport = passportData?.passport;
@@ -273,16 +292,40 @@ export const ExperimentPassportDialog: React.FC = () => {
                   </span>
                 </div>
                 <div className="space-y-1.5 text-xs">
-                  <div className="flex justify-between py-1 border-b border-slate-50">
-                    <span className="text-slate-400">Enhanced MAE</span>
-                    <span className="font-bold text-slate-900 font-mono">
-                      {passport.metrics?.enhanced_mae_mw} MW <span className="text-slate-400 font-normal line-through">({passport.metrics?.baseline_mae_mw} MW)</span>
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1 border-b border-slate-50">
-                    <span className="text-slate-400">Holdout R² Variance</span>
-                    <span className="font-bold text-teal-700 font-mono">{passport.metrics?.enhanced_r2}</span>
-                  </div>
+                  {passport.metrics?.task_type === 'classification' ? (
+                    <>
+                      <div className="flex justify-between py-1 border-b border-slate-50">
+                        <span className="text-slate-400">Enhanced Accuracy</span>
+                        <span className="font-bold text-slate-900 font-mono">
+                          {((passport.metrics?.enhanced_accuracy || 0) * 100).toFixed(1)}%{' '}
+                          <span className="text-slate-400 font-normal line-through">
+                            ({((passport.metrics?.baseline_accuracy || 0) * 100).toFixed(1)}%)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="flex justify-between py-1 border-b border-slate-50">
+                        <span className="text-slate-400">Weighted F1</span>
+                        <span className="font-bold text-teal-700 font-mono">{passport.metrics?.enhanced_f1}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex justify-between py-1 border-b border-slate-50">
+                        <span className="text-slate-400">Enhanced MAE</span>
+                        <span className="font-bold text-slate-900 font-mono">
+                          {passport.metrics?.enhanced_mae_mw ?? passport.metrics?.enhanced_mae}{' '}
+                          {passport.metrics?.unit || 'MW'}{' '}
+                          <span className="text-slate-400 font-normal line-through">
+                            ({passport.metrics?.baseline_mae_mw ?? passport.metrics?.baseline_mae})
+                          </span>
+                        </span>
+                      </div>
+                      <div className="flex justify-between py-1 border-b border-slate-50">
+                        <span className="text-slate-400">Holdout R² Variance</span>
+                        <span className="font-bold text-teal-700 font-mono">{passport.metrics?.enhanced_r2}</span>
+                      </div>
+                    </>
+                  )}
                   <div className="flex justify-between py-1 border-b border-slate-50">
                     <span className="text-slate-400">Training Samples</span>
                     <span className="font-mono text-slate-800">{passport.metrics?.train_samples} / {passport.metrics?.test_samples} test</span>
@@ -324,6 +367,15 @@ export const ExperimentPassportDialog: React.FC = () => {
                 Passport ID: {passportData.id}
               </span>
               <div className="flex items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={rerunning}
+                  icon={<Play className="h-3.5 w-3.5" />}
+                  onClick={handleRerunSaved}
+                >
+                  Re-run Saved Configuration
+                </Button>
                 <Button
                   variant="outline"
                   size="sm"

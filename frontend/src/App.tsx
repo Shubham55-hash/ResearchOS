@@ -15,16 +15,18 @@ import { ExportAndShareDialog } from './components/dialogs/ExportAndShareDialog'
 import { AgentTrustScoreDialog } from './components/dialogs/AgentTrustScoreDialog';
 import { OrganizationDialog } from './components/dialogs/OrganizationDialog';
 import { AgentTeamDialog } from './components/dialogs/AgentTeamDialog';
+import { DocumentReaderDialog } from './components/dialogs/DocumentReaderDialog';
 import { DemoOverlay } from './demo/DemoOverlay';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { AlertCircle, FolderOpen, LoaderCircle } from 'lucide-react';
 import { EmptyState } from './components/ui/EmptyState';
 import { SharedWorkspace } from './components/canvas/SharedWorkspace';
+import { MobileMonitorView } from './components/mobile/MobileMonitorView';
 
 const WorkspaceApp: React.FC = () => {
   const {
     loadWorkspaces, activeWorkspaceId, workspaceLoadStatus, setCreateDialogOpen,
-    setExportDialogOpen, isReplayMode, viewMode, isTimelineExpanded,
+    setExportDialogOpen, isReplayMode, viewMode, isTimelineExpanded, isMobileMonitorOpen, setMobileMonitorOpen,
   } = useWorkspaceStore();
 
   const [isDemoOpen, setIsDemoOpen] = useState(false);
@@ -32,6 +34,10 @@ const WorkspaceApp: React.FC = () => {
   useEffect(() => {
     loadWorkspaces();
   }, [loadWorkspaces]);
+
+  if (isMobileMonitorOpen) {
+    return <MobileMonitorView onExit={() => setMobileMonitorOpen(false)} />;
+  }
 
   return (
     <div className="h-[100dvh] flex flex-col bg-slate-50 text-slate-800 antialiased overflow-hidden selection:bg-teal-100 selection:text-teal-900">
@@ -89,6 +95,7 @@ const WorkspaceApp: React.FC = () => {
         <AgentTrustScoreDialog />
         <OrganizationDialog />
         <AgentTeamDialog />
+        <DocumentReaderDialog />
       </React.Fragment>
       <RenameWorkspaceDialog />
       <ExportAndShareDialog />
@@ -99,5 +106,8 @@ const WorkspaceApp: React.FC = () => {
 
 export const App: React.FC = () => {
   const shareToken = window.location.pathname.match(/^\/shared\/([^/]+)\/?$/)?.[1];
-  return shareToken ? <SharedWorkspace token={shareToken} /> : <WorkspaceApp />;
+  const isMobileRoute = window.location.pathname.startsWith('/mobile');
+  if (shareToken) return <SharedWorkspace token={shareToken} />;
+  if (isMobileRoute) return <MobileMonitorView />;
+  return <WorkspaceApp />;
 };

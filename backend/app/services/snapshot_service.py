@@ -32,6 +32,7 @@ class SnapshotService:
                 "source": n.source,
                 "position_x": n.position_x,
                 "position_y": n.position_y,
+                "parent_id": n.parent_id,
                 "node_metadata": n.node_metadata or {},
                 "created_at": n.created_at.isoformat() if n.created_at else None,
                 "updated_at": n.updated_at.isoformat() if n.updated_at else None,
@@ -49,6 +50,9 @@ class SnapshotService:
                 "target_handle": e.target_handle,
                 "label": e.label,
                 "edge_type": e.edge_type,
+                "rationale": e.rationale,
+                "supporting_evidence": list(e.supporting_evidence or []),
+                "approval_status": e.approval_status,
                 "created_at": e.created_at.isoformat() if e.created_at else None,
                 "updated_at": e.updated_at.isoformat() if e.updated_at else None,
             }
@@ -110,44 +114,60 @@ class SnapshotService:
         if not snapshot:
             return None
 
-        # Clear existing live canvas nodes & edges
-        db.query(CanvasEdge).filter(CanvasEdge.workspace_id == workspace_id).delete()
-        db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).delete()
-        db.commit()
+        # Preserve subsequent history: record a safety snapshot of live state prior to restoring
+        SnapshotService.capture_snapshot(
+            workspace_id=workspace_id,
+            event_type="pre_restore",
+            title=f"Pre-Restore State (before {snapshot.title[:40]})",
+            description=f"Automatic preservation of live graph before restoring snapshot {snapshot.id}.",
+            db=db,
+            extra_metadata={"restoring_to_snapshot_id": snapshot.id},
+        )
 
-        # Re-materialize nodes from snapshot
-        snap_nodes = snapshot.snapshot_data.get("nodes", [])
-        for n in snap_nodes:
-            new_node = CanvasNode(
-                id=n["id"],
-                workspace_id=workspace_id,
-                title=n.get("title", ""),
-                summary=n.get("summary", ""),
-                node_type=n.get("node_type", "note"),
-                status=n.get("status", "active"),
-                source=n.get("source"),
-                position_x=float(n.get("position_x", 0.0)),
-                position_y=float(n.get("position_y", 0.0)),
-                node_metadata=n.get("node_metadata", {}),
-            )
-            db.add(new_node)
+        # Clear existing live canvas and re-materialize snapshot atomically in one transaction
+        try:
+            db.query(CanvasEdge).filter(CanvasEdge.workspace_id == workspace_id).delete(synchronize_session=False)
+            db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).delete(synchronize_session=False)
+            db.flush()
 
-        # Re-materialize edges from snapshot
-        snap_edges = snapshot.snapshot_data.get("edges", [])
-        for e in snap_edges:
-            new_edge = CanvasEdge(
-                id=e["id"],
-                workspace_id=workspace_id,
-                source=e["source"],
-                target=e["target"],
-                source_handle=e.get("source_handle"),
-                target_handle=e.get("target_handle"),
-                label=e.get("label"),
-                edge_type=e.get("edge_type", "smoothstep"),
-            )
-            db.add(new_edge)
+            snap_nodes = snapshot.snapshot_data.get("nodes", [])
+            for n in snap_nodes:
+                new_node = CanvasNode(
+                    id=n["id"],
+                    workspace_id=workspace_id,
+                    title=n.get("title", ""),
+                    summary=n.get("summary", ""),
+                    node_type=n.get("node_type", "note"),
+                    status=n.get("status", "active"),
+                    source=n.get("source"),
+                    position_x=float(n.get("position_x", 0.0)),
+                    position_y=float(n.get("position_y", 0.0)),
+                    parent_id=n.get("parent_id"),
+                    node_metadata=n.get("node_metadata", {}),
+                )
+                db.add(new_node)
 
-        db.commit()
+            snap_edges = snapshot.snapshot_data.get("edges", [])
+            for e in snap_edges:
+                new_edge = CanvasEdge(
+                    id=e["id"],
+                    workspace_id=workspace_id,
+                    source=e["source"],
+                    target=e["target"],
+                    source_handle=e.get("source_handle"),
+                    target_handle=e.get("target_handle"),
+                    label=e.get("label"),
+                    edge_type=e.get("edge_type", "smoothstep"),
+                    rationale=e.get("rationale"),
+                    supporting_evidence=list(e.get("supporting_evidence") or []),
+                    approval_status=e.get("approval_status", "approved"),
+                )
+                db.add(new_edge)
+
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
         # Record a snapshot of the restoration action
         restored_snap = SnapshotService.capture_snapshot(

@@ -52,6 +52,9 @@ class EdgeBase(BaseModel):
     target_handle: Optional[str] = None
     label: Optional[str] = None
     edge_type: str = "smoothstep"
+    rationale: Optional[str] = None
+    supporting_evidence: List[str] = Field(default_factory=list)
+    approval_status: str = "approved"
 
 
 class EdgeCreate(EdgeBase):

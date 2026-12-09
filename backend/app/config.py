@@ -1,4 +1,4 @@
-from typing import List, Union
+from typing import List, Optional, Union
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -21,6 +21,15 @@ class Settings(BaseSettings):
         "http://localhost:3000",
     ]
     DATABASE_URL: str = "sqlite:///./researchos.db"
+
+    # Configurable LLM Adapter settings (optional; falls back cleanly to local deterministic extraction)
+    LLM_PROVIDER: str = "auto"  # auto | openai | gemini | anthropic | local
+    LLM_API_KEY: Optional[str] = None
+    OPENAI_API_KEY: Optional[str] = None
+    GEMINI_API_KEY: Optional[str] = None
+    ANTHROPIC_API_KEY: Optional[str] = None
+    LLM_MODEL: Optional[str] = None
+    LLM_BASE_URL: Optional[str] = None
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

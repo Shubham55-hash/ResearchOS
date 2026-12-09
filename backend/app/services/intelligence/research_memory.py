@@ -68,10 +68,20 @@ class ResearchMemoryService:
                 bugfix_notes = run.error_message[:300]
         else:
             m = run.metrics or {}
-            solution_summary = (
-                f"Feature-enhanced model achieved {m.get('enhanced_mae_mw')} MW MAE "
-                f"({m.get('mae_improvement_pct')}% improvement over baseline {m.get('baseline_mae_mw')} MW)."
-            )
+            if m.get("task_type") == "classification":
+                acc_pct = round(float(m.get("enhanced_accuracy", 0.0)) * 100.0, 1)
+                base_pct = round(float(m.get("baseline_accuracy", 0.0)) * 100.0, 1)
+                solution_summary = (
+                    f"Classification model achieved {acc_pct}% accuracy "
+                    f"(F1={m.get('enhanced_f1', 0.0):.3f}) vs baseline {base_pct}%."
+                )
+            else:
+                mae_val = m.get("enhanced_mae_mw", m.get("enhanced_mae", "N/A"))
+                base_mae = m.get("baseline_mae_mw", m.get("baseline_mae", "N/A"))
+                solution_summary = (
+                    f"Feature-enhanced model achieved {mae_val} MAE "
+                    f"({m.get('mae_improvement_pct', 0)}% change vs baseline {base_mae})."
+                )
             bugfix_notes = "Deterministic CPU execution completed successfully without hardware drift."
 
         tags = [run.template_type, run.configuration.get("model_type", "hist_gradient_boosting")]
@@ -161,3 +171,123 @@ class ResearchMemoryService:
             .order_by(ResearchMemory.created_at.desc())
             .all()
         )
+
+    @staticmethod
+    def check_prior_attempt(workspace_id: str, candidate_config: Dict[str, Any], db: Session) -> Dict[str, Any]:
+        """Feature 31: Identify whether an approach has already been attempted before recommending repetition."""
+        model = str(candidate_config.get("model_type") or candidate_config.get("enhanced_model") or "").lower()
+        n_est = candidate_config.get("n_estimators")
+        max_d = candidate_config.get("max_depth")
+        test_sz = candidate_config.get("test_size")
+        dataset = str(candidate_config.get("dataset_path") or "")
+
+        memories = (
+            db.query(ResearchMemory)
+            .filter(ResearchMemory.workspace_id == workspace_id)
+            .order_by(ResearchMemory.created_at.desc())
+            .all()
+        )
+        for mem in memories:
+            snap = mem.configuration_snapshot or {}
+            snap_model = str(snap.get("model_type") or snap.get("enhanced_model") or "").lower()
+            same_model = bool(model and snap_model == model)
+            same_est = n_est is None or snap.get("n_estimators") == n_est
+            same_depth = max_d is None or snap.get("max_depth") == max_d
+            same_split = test_sz is None or snap.get("test_size") == test_sz
+            same_ds = (not dataset) or (not snap.get("dataset_path")) or (dataset == snap.get("dataset_path"))
+            if same_model and same_est and same_depth and same_split and same_ds:
+                return {
+                    "already_attempted": True,
+                    "previous_outcome": mem.outcome,
+                    "experiment_id": mem.experiment_id,
+                    "experiment_name": mem.experiment_name,
+                    "summary": mem.solution_summary or mem.error_message or "",
+                    "error_pattern": mem.error_pattern,
+                }
+        return {"already_attempted": False}
+
+    @staticmethod
+    def get_comprehensive_memory(workspace_id: str, db: Session) -> Dict[str, Any]:
+        """Feature 31: Retrieve all 6 workspace-scoped memory categories cleanly from SQLite."""
+        from app.models.canvas import CanvasNode
+        from app.models.agent_task import AgentTask
+        from app.models.agent import ResearchAgent
+        from app.services.agents.registry import evaluations
+
+        nodes = db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).all()
+        memories = ResearchMemoryService.list_memories(workspace_id, db)
+        tasks = db.query(AgentTask).filter(AgentTask.workspace_id == workspace_id).all()
+        agents = db.query(ResearchAgent).filter(ResearchAgent.workspace_id == workspace_id).all()
+
+        knowledge_memory = [
+            {"id": n.id, "title": n.title, "summary": n.summary, "source": n.source}
+            for n in nodes
+            if n.node_type in {"evidence", "paper"}
+        ]
+        experiment_memory = [
+            {
+                "id": m.id,
+                "experiment_id": m.experiment_id,
+                "name": m.experiment_name,
+                "configuration": m.configuration_snapshot,
+                "metrics": m.metrics_summary,
+                "summary": m.solution_summary,
+            }
+            for m in memories
+            if m.outcome == "success"
+        ]
+        failure_memory = [
+            {
+                "id": m.id,
+                "experiment_id": m.experiment_id,
+                "name": m.experiment_name,
+                "error_pattern": m.error_pattern,
+                "error_message": m.error_message,
+            }
+            for m in memories
+            if m.outcome == "failure"
+        ]
+        fix_memory = [
+            {"id": n.id, "title": n.title, "summary": n.summary, "source": n.source}
+            for n in nodes
+            if n.node_type == "fix"
+        ] + [
+            {
+                "id": f"fix-{m.id}",
+                "title": m.error_pattern or m.experiment_name,
+                "summary": m.bugfix_notes or m.solution_summary,
+                "source": m.experiment_id,
+            }
+            for m in memories
+            if m.outcome == "failure" and (m.bugfix_notes or m.solution_summary)
+        ]
+        decision_memory = [
+            {
+                "id": t.id,
+                "actor": t.agent_name,
+                "status": t.status,
+                "description": t.task_description,
+                "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+            }
+            for t in tasks
+            if t.status in {"approved", "rejected"}
+        ]
+        agent_memory = []
+        for ag in agents:
+            rows, avg = evaluations(ag, db)
+            agent_memory.append({
+                "id": ag.id,
+                "name": ag.name,
+                "state": ag.state,
+                "evaluation_count": len(rows),
+                "average_score": avg,
+            })
+
+        return {
+            "knowledge_memory": knowledge_memory,
+            "experiment_memory": experiment_memory,
+            "failure_memory": failure_memory,
+            "fix_memory": fix_memory,
+            "decision_memory": decision_memory,
+            "agent_memory": agent_memory,
+        }

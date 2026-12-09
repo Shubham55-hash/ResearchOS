@@ -1,11 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ChevronDown, Plus, Check, FolderGit2, Trash2, Edit3, Package } from 'lucide-react';
+import { ChevronDown, Plus, Check, FolderGit2, Trash2, Edit3, Package, Copy, Archive, ArchiveRestore } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { apiClient } from '../../api/client';
 
 export const WorkspaceSelector: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [deleting, setDeleting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -17,6 +18,8 @@ export const WorkspaceSelector: React.FC = () => {
     activeWorkspaceId, 
     setActiveWorkspace, 
     deleteWorkspace,
+    duplicateWorkspace,
+    archiveWorkspace,
     loadWorkspaces,
     setCreateDialogOpen,
     setRenameDialogOpen,
@@ -66,6 +69,17 @@ export const WorkspaceSelector: React.FC = () => {
           <div className="px-2.5 py-1.5 text-[10px] font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-between">
             <span>Workspaces ({workspaces.length})</span>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const next = !showArchived;
+                  setShowArchived(next);
+                  await loadWorkspaces(next);
+                }}
+                className="text-[10px] font-medium text-slate-500 hover:text-teal-700 normal-case cursor-pointer"
+              >
+                {showArchived ? 'Hide archived' : 'Archived'}
+              </button>
               {selectMode && (
                 <button
                   type="button"
@@ -138,7 +152,37 @@ export const WorkspaceSelector: React.FC = () => {
                     </div>
                   </button>
 
-                  <div className="flex items-center gap-1 pr-1">
+                  <div className="flex items-center gap-0.5 pr-1">
+                    <button
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        try {
+                          await duplicateWorkspace(ws.id);
+                          setIsOpen(false);
+                        } catch {
+                          setDeleteError('Couldn’t duplicate the workspace.');
+                        }
+                      }}
+                      className="p-1.5 text-slate-500 hover:text-teal-700 rounded hover:bg-white"
+                      title="Duplicate workspace"
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                    <button
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        try {
+                          await archiveWorkspace(ws.id, !ws.is_archived);
+                          await loadWorkspaces(showArchived);
+                        } catch {
+                          setDeleteError('Couldn’t update archive status.');
+                        }
+                      }}
+                      className="p-1.5 text-slate-500 hover:text-amber-700 rounded hover:bg-white"
+                      title={ws.is_archived ? 'Restore workspace' : 'Archive workspace'}
+                    >
+                      {ws.is_archived ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
+                    </button>
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -146,7 +190,7 @@ export const WorkspaceSelector: React.FC = () => {
                         setRenameDialogOpen(true);
                         setIsOpen(false);
                       }}
-                      className="p-2 text-slate-500 hover:text-teal-700 rounded hover:bg-white"
+                      className="p-1.5 text-slate-500 hover:text-teal-700 rounded hover:bg-white"
                       title="Rename workspace"
                     >
                       <Edit3 className="h-3 w-3" />
@@ -166,7 +210,7 @@ export const WorkspaceSelector: React.FC = () => {
                             setDeletingId(null);
                           }
                         }}
-                        className="p-2 text-slate-500 hover:text-rose-600 rounded hover:bg-white"
+                        className="p-1.5 text-slate-500 hover:text-rose-600 rounded hover:bg-white"
                         title="Delete workspace"
                       >
                         <Trash2 className="h-3 w-3" />

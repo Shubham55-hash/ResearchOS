@@ -1,10 +1,12 @@
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.workspace import Workspace
 from app.models.agent_task import AgentTask
+from app.models.activity_event import ActivityEvent
 from app.models.experiment import ExperimentRun
 from app.schemas.agent_task import (
     AgentTaskCreate,
@@ -182,6 +184,76 @@ def cancel_agent_task(
         raise HTTPException(status_code=400, detail=str(e))
 
 
+class OrchestrateRequest(BaseModel):
+    objective: str = Field(..., min_length=3, max_length=1000)
+    node_id: Optional[str] = None
+
+
+@router.post("/orchestrate")
+def orchestrate_agent_team(
+    workspace_id: str,
+    payload: OrchestrateRequest,
+    db: Session = Depends(get_db),
+):
+    """Feature 20: Coordinate a multi-agent workflow across specialists with combined output."""
+    verify_workspace(workspace_id, db)
+    return agent_controller.orchestrate_workflow(
+        workspace_id=workspace_id,
+        objective=payload.objective.strip(),
+        node_id=payload.node_id,
+        db=db,
+    )
+
+
+class RedirectTaskRequest(BaseModel):
+    target_agent: str = Field(..., min_length=1, max_length=100)
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.post("/tasks/{task_id}/redirect", response_model=AgentTaskResponse)
+def redirect_agent_task(
+    workspace_id: str,
+    task_id: str,
+    payload: RedirectTaskRequest,
+    db: Session = Depends(get_db),
+):
+    """Feature 23: Redirect a proposed or paused agent task to another active specialist."""
+    verify_workspace(workspace_id, db)
+    task = get_task_or_404(workspace_id, task_id, db)
+    try:
+        return agent_controller.redirect_task(task, payload.target_agent, payload.reason, db)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/activity")
+def list_workspace_activity(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+):
+    """Feature 23: Return persistent workspace activity events across agents and researcher decisions."""
+    verify_workspace(workspace_id, db)
+    events = (
+        db.query(ActivityEvent)
+        .filter(ActivityEvent.workspace_id == workspace_id)
+        .order_by(ActivityEvent.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    return [
+        {
+            "id": ev.id,
+            "actor": ev.actor,
+            "event_type": ev.event_type,
+            "summary": ev.summary,
+            "status": ev.status,
+            "details": ev.details,
+            "created_at": ev.created_at.isoformat() if ev.created_at else None,
+        }
+        for ev in events
+    ]
+
+
 @router.get("/trust-score", response_model=AgentTrustScoreResponse)
 def get_agent_trust_score(
     workspace_id: str,
@@ -201,12 +273,12 @@ def get_agent_trust_score(
     validated_results = sum(1 for r in runs if r.status == "completed")
     failed_results = sum(1 for r in runs if r.status == "failed")
 
-    # Transparent rate calculations
+    # Transparent rate calculations (never fabricate default scores when unmeasured)
     evaluated_proposals = accepted_tasks + rejected_tasks
-    acceptance_rate = (accepted_tasks / evaluated_proposals * 100.0) if evaluated_proposals > 0 else 100.0
+    acceptance_rate = (accepted_tasks / evaluated_proposals * 100.0) if evaluated_proposals > 0 else 0.0
 
     total_experiments = validated_results + failed_results
-    validation_rate = (validated_results / total_experiments * 100.0) if total_experiments > 0 else 100.0
+    validation_rate = (validated_results / total_experiments * 100.0) if total_experiments > 0 else 0.0
 
     # Compliance rate: 100% since local sandbox prevents shell execution
     compliance_rate = 100.0
@@ -214,10 +286,12 @@ def get_agent_trust_score(
     # Composite auditable formula
     # 50% acceptance weight + 40% validation weight + 10% compliance weight
     if evaluated_proposals == 0 and total_experiments == 0:
-        trust_score = 95.0
-        rating = "Calibrated (New Workspace)"
+        trust_score = 0.0
+        rating = "Not Yet Evaluated"
     else:
-        trust_score = round(0.50 * acceptance_rate + 0.40 * validation_rate + 0.10 * compliance_rate, 1)
+        acc_for_formula = acceptance_rate if evaluated_proposals > 0 else 100.0
+        val_for_formula = validation_rate if total_experiments > 0 else 100.0
+        trust_score = round(0.50 * acc_for_formula + 0.40 * val_for_formula + 0.10 * compliance_rate, 1)
         if trust_score >= 90.0:
             rating = "Exemplary Trust"
         elif trust_score >= 75.0:
