@@ -27,9 +27,10 @@ import { nodeRunId, nodeSource, nodeStatusLabel } from './nodeDisplay';
 
 interface WorkspaceListViewProps {
   nodes: CanvasNodeResponse[];
+  edges?: Array<{ id: string; source: string; target: string }>;
 }
 
-export const WorkspaceListView: React.FC<WorkspaceListViewProps> = ({ nodes }) => {
+export const WorkspaceListView: React.FC<WorkspaceListViewProps> = ({ nodes, edges = [] }) => {
   const {
     setViewMode,
     setFocusedNodeId,
@@ -40,6 +41,7 @@ export const WorkspaceListView: React.FC<WorkspaceListViewProps> = ({ nodes }) =
   } = useWorkspaceStore();
 
   const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [topicFilter, setTopicFilter] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [displayLayout, setDisplayLayout] = useState<'grid' | 'table'>('grid');
   const [sortBy, setSortBy] = useState<'title' | 'type' | 'status' | 'date' | 'source' | 'importance'>('type');
@@ -78,10 +80,23 @@ export const WorkspaceListView: React.FC<WorkspaceListViewProps> = ({ nodes }) =
     return counts;
   }, [nodes]);
 
+  const topics = useMemo(() => nodes.filter((n) => n.node_type === 'topic'), [nodes]);
+
+  const topicMemberIds = useMemo(() => {
+    if (topicFilter === 'all') return null;
+    const set = new Set<string>([topicFilter]);
+    edges.forEach((e) => {
+      if (e.source === topicFilter) set.add(e.target);
+      if (e.target === topicFilter) set.add(e.source);
+    });
+    return set;
+  }, [topicFilter, edges]);
+
   // Filtered and sorted nodes
   const filteredNodes = useMemo(() => {
     return nodes
       .filter((n) => {
+        if (topicMemberIds && !topicMemberIds.has(n.id)) return false;
         if (typeFilter !== 'all' && n.node_type !== typeFilter) return false;
         if (!searchTerm.trim()) return true;
         const q = searchTerm.toLowerCase();
@@ -100,7 +115,7 @@ export const WorkspaceListView: React.FC<WorkspaceListViewProps> = ({ nodes }) =
         if (sortBy === 'type') return a.node_type.localeCompare(b.node_type);
         return a.status.localeCompare(b.status);
       });
-  }, [nodes, typeFilter, searchTerm, sortBy]);
+  }, [nodes, typeFilter, topicMemberIds, searchTerm, sortBy]);
 
   const handleFocusNode = (node: CanvasNodeResponse) => {
     setFocusedNodeId(node.id);
@@ -160,6 +175,21 @@ export const WorkspaceListView: React.FC<WorkspaceListViewProps> = ({ nodes }) =
         </div>
 
         <div className="flex items-center gap-2">
+          {topics.length > 0 && (
+            <select
+              value={topicFilter}
+              onChange={(e) => setTopicFilter(e.target.value)}
+              className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-700"
+              title="Filter by Topic Cluster"
+            >
+              <option value="all">All Topics</option>
+              {topics.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Topic: {t.title}
+                </option>
+              ))}
+            </select>
+          )}
           {/* Quick Search */}
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />

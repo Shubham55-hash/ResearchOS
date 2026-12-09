@@ -41,6 +41,9 @@ class CanvasEdge(Base):
     target_handle = Column(String(50), nullable=True)
     label = Column(String(100), nullable=True)
     edge_type = Column(String(50), default="smoothstep", nullable=False)
+    rationale = Column(Text, nullable=True)
+    supporting_evidence = Column(JSON, default=list, nullable=False)
+    approval_status = Column(String(30), default="approved", nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 

@@ -6,8 +6,8 @@ from pydantic import BaseModel, Field, ConfigDict
 class ExperimentConfig(BaseModel):
     dataset_path: str = Field(default="experiments/datasets/electricity_demand.csv", description="Relative path to CSV dataset")
     test_size: float = Field(default=0.2, ge=0.05, le=0.5, description="Fraction of latest time-series data for testing")
-    model_type: str = Field(default="hist_gradient_boosting", description="Enhanced model: hist_gradient_boosting, random_forest, or ridge")
-    n_estimators: int = Field(default=50, ge=5, le=200, description="Number of boosting trees / estimators")
+    model_type: str = Field(default="hist_gradient_boosting", description="Enhanced model: lightgbm, hist_gradient_boosting, random_forest, ridge, or logistic_regression")
+    n_estimators: int = Field(default=50, ge=5, le=300, description="Number of boosting trees / estimators")
     max_depth: Optional[int] = Field(default=6, ge=2, le=20, description="Max tree depth")
     random_state: int = Field(default=42, description="Deterministic random seed")
     lag_hours: List[int] = Field(default=[1, 2, 24], description="Autoregressive lag features")

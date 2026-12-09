@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dagre from 'dagre';
 import {
   ReactFlow,
   Background,
@@ -13,6 +14,7 @@ import {
   BackgroundVariant,
   ReactFlowProvider,
   useReactFlow,
+  Viewport,
 } from '@xyflow/react';
 import { ResearchNode, ResearchNodeData } from './ResearchNode';
 import { CanvasToolbar } from './CanvasToolbar';
@@ -68,7 +70,7 @@ const ResearchCanvasFlow: React.FC = () => {
     setExperimentDialogOpen,
   } = useWorkspaceStore();
 
-  const { setCenter, fitView, viewportInitialized } = useReactFlow();
+  const { setCenter, fitView, setViewport, viewportInitialized } = useReactFlow();
 
   useEffect(() => {
     (window as any).__researchosCamera = {
@@ -94,6 +96,12 @@ const ResearchCanvasFlow: React.FC = () => {
   const [newItem, setNewItem] = useState<{ type: ResearchNodeType; title: string; summary: string } | null>(null);
   const [savingItem, setSavingItem] = useState(false);
   const [itemError, setItemError] = useState('');
+  const [workflowStages, setWorkflowStages] = useState<Record<string, boolean> | undefined>(undefined);
+  const [pendingConnection, setPendingConnection] = useState<Connection | null>(null);
+  const [edgeLabel, setEdgeLabel] = useState('supports');
+  const [edgeRationale, setEdgeRationale] = useState('');
+  const [savingEdge, setSavingEdge] = useState(false);
+  const restoredViewportFor = useRef<string | null>(null);
   const requestId = useRef(0);
   const isAddingNode = useRef(false);
 
@@ -299,12 +307,14 @@ const ResearchCanvasFlow: React.FC = () => {
     setError(null);
 
     try {
-      const [graph, agentTasks] = await Promise.all([
+      const [graph, agentTasks, wf] = await Promise.all([
         apiClient.getGraph(activeWorkspaceId),
         apiClient.listAgentTasks(activeWorkspaceId).catch(() => []),
+        apiClient.getWorkflow<{ stages?: Record<string, boolean> }>(activeWorkspaceId).catch(() => null),
       ]);
 
       if (currentRequest !== requestId.current) return;
+      if (wf?.stages) setWorkflowStages(wf.stages);
       setRawNodes(graph.nodes);
       const baseNodes = mapBackendNodesToFlow(graph.nodes);
       const baseEdges = mapBackendEdgesToFlow(graph.edges);
@@ -452,48 +462,98 @@ const ResearchCanvasFlow: React.FC = () => {
     [activeWorkspaceId, isReplayMode, loadGraph]
   );
 
-  // New edge connection
-  const onConnect = useCallback(
-    async (connection: Connection) => {
-      if (!activeWorkspaceId || isReplayMode) return;
-      if (!connection.source || !connection.target) return;
-
-      if (edges.some((edge) => edge.source === connection.source && edge.target === connection.target
-        && (edge.sourceHandle || null) === connection.sourceHandle
-        && (edge.targetHandle || null) === connection.targetHandle)) return;
-      const newEdgeId = `edge-${crypto.randomUUID()}`;
-      const defaultLabel = 'relates';
-
-      setEdges((eds) =>
-        addEdge(
-          {
-            ...connection,
-            id: newEdgeId,
-            type: 'smoothstep',
-            label: defaultLabel,
-          },
-          eds
-        )
-      );
-
-      try {
-        await apiClient.createEdge(activeWorkspaceId, {
-          id: newEdgeId,
-          source: connection.source,
-          target: connection.target,
-          source_handle: connection.sourceHandle || undefined,
-          target_handle: connection.targetHandle || undefined,
-          label: defaultLabel,
-          edge_type: 'smoothstep',
-        });
-      } catch (err: unknown) {
-        console.error('Failed to persist new edge:', err);
-        setActionError('Couldn’t create the connection. Try again.');
-        setEdges((eds) => eds.filter((e) => e.id !== newEdgeId));
+  // Restore persisted viewport for active workspace
+  useEffect(() => {
+    if (!activeWorkspaceId || !viewportInitialized || restoredViewportFor.current === activeWorkspaceId) return;
+    try {
+      const raw = localStorage.getItem(`researchos_viewport_${activeWorkspaceId}`);
+      if (raw) {
+        const vp = JSON.parse(raw) as Viewport;
+        if (typeof vp.x === 'number' && typeof vp.y === 'number' && typeof vp.zoom === 'number') {
+          setViewport(vp, { duration: 0 });
+        }
       }
+    } catch {
+      // ignore storage errors
+    }
+    restoredViewportFor.current = activeWorkspaceId;
+  }, [activeWorkspaceId, viewportInitialized, setViewport]);
+
+  const handleMoveEnd = useCallback((_event: unknown, viewport: Viewport) => {
+    if (!activeWorkspaceId || isReplayMode) return;
+    try {
+      localStorage.setItem(`researchos_viewport_${activeWorkspaceId}`, JSON.stringify(viewport));
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeWorkspaceId, isReplayMode]);
+
+  // New edge connection -> open semantic relationship picker
+  const onConnect = useCallback(
+    (connection: Connection) => {
+      if (!activeWorkspaceId || isReplayMode) return;
+      if (!connection.source || !connection.target || connection.source === connection.target) return;
+      const srcNode = nodes.find((n) => n.id === connection.source);
+      const tgtNode = nodes.find((n) => n.id === connection.target);
+      const pair = `${srcNode?.data.node_type || ''}->${tgtNode?.data.node_type || ''}`;
+      const defaultRel =
+        pair === 'paper->evidence' || pair === 'document->evidence' ? 'provides' :
+        pair === 'evidence->hypothesis' ? 'supports' :
+        pair === 'question->hypothesis' ? 'motivates' :
+        pair === 'experiment->hypothesis' ? 'tests' :
+        pair === 'experiment->dataset' ? 'uses' :
+        pair === 'experiment->result' ? 'produces' :
+        pair === 'fix->failure' ? 'resolves' :
+        'supports';
+      setEdgeLabel(defaultRel);
+      setEdgeRationale('');
+      setPendingConnection(connection);
     },
-    [activeWorkspaceId, isReplayMode, edges, setEdges]
+    [activeWorkspaceId, isReplayMode, nodes]
   );
+
+  const submitPendingEdge = useCallback(async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeWorkspaceId || !pendingConnection?.source || !pendingConnection?.target || savingEdge) return;
+    const connection = pendingConnection;
+    const chosenLabel = edgeLabel.trim() || 'related_to';
+    if (edges.some((edge) => edge.source === connection.source && edge.target === connection.target && edge.label === chosenLabel)) {
+      setPendingConnection(null);
+      return;
+    }
+    setSavingEdge(true);
+    const newEdgeId = `edge-${crypto.randomUUID()}`;
+    setEdges((eds) =>
+      addEdge(
+        {
+          ...connection,
+          id: newEdgeId,
+          type: 'smoothstep',
+          label: chosenLabel,
+        },
+        eds
+      )
+    );
+    try {
+      await apiClient.createEdge(activeWorkspaceId, {
+        id: newEdgeId,
+        source: connection.source,
+        target: connection.target,
+        source_handle: connection.sourceHandle || undefined,
+        target_handle: connection.targetHandle || undefined,
+        label: chosenLabel,
+        rationale: edgeRationale.trim() || undefined,
+        edge_type: 'smoothstep',
+      });
+      setPendingConnection(null);
+    } catch (err: unknown) {
+      console.error('Failed to persist new edge:', err);
+      setActionError('Couldn’t create the connection. Check for duplicate relationships.');
+      setEdges((eds) => eds.filter((ed) => ed.id !== newEdgeId));
+    } finally {
+      setSavingEdge(false);
+    }
+  }, [activeWorkspaceId, pendingConnection, savingEdge, edgeLabel, edgeRationale, edges, setEdges]);
 
   // Edge deletion
   const onEdgesDelete = useCallback(
@@ -630,42 +690,47 @@ const ResearchCanvasFlow: React.FC = () => {
 
   const handleAutoLayout = useCallback(async () => {
     if (!activeWorkspaceId || isReplayMode || nodes.length === 0) return;
-    const rankOrder: Record<string, number> = {
-      topic: 0,
-      paper: 1,
-      webpage: 1,
-      dataset: 1,
-      code: 1,
-      notebook: 1,
-      question: 2,
-      evidence: 2,
-      note: 2,
-      agent_finding: 2,
-      hypothesis: 3,
-      experiment: 4,
-      result: 5,
-      failure: 5,
-      fix: 6,
-    };
-    const buckets: Record<number, typeof nodes> = {};
-    nodes.forEach((n) => {
-      const rank = rankOrder[n.data.node_type] ?? 2;
-      if (!buckets[rank]) buckets[rank] = [];
-      buckets[rank].push(n);
+
+    const g = new dagre.graphlib.Graph();
+    g.setDefaultEdgeLabel(() => ({}));
+    g.setGraph({
+      rankdir: 'TB',
+      nodesep: 64,
+      ranksep: 96,
+      marginx: 60,
+      marginy: 60,
     });
+
+    nodes.forEach((n) => {
+      const width = n.measured?.width ?? (n.data.node_type === 'topic' ? 320 : 288);
+      const height = n.measured?.height ?? 140;
+      g.setNode(n.id, { width, height });
+    });
+
+    const nodeIds = new Set(nodes.map((n) => n.id));
+    edges.forEach((e) => {
+      if (nodeIds.has(e.source) && nodeIds.has(e.target) && e.source !== e.target) {
+        g.setEdge(e.source, e.target);
+      }
+    });
+
+    dagre.layout(g);
+
     const updatedPositions: Array<{ id: string; position_x: number; position_y: number }> = [];
     const nextNodes = nodes.map((n) => {
-      const rank = rankOrder[n.data.node_type] ?? 2;
-      const row = buckets[rank];
-      const idx = row.findIndex((item) => item.id === n.id);
-      const x = 120 + idx * 340;
-      const y = 80 + rank * 220;
+      const pos = g.node(n.id);
+      const width = n.measured?.width ?? (n.data.node_type === 'topic' ? 320 : 288);
+      const height = n.measured?.height ?? 140;
+      const x = Math.round(pos.x - width / 2);
+      const y = Math.round(pos.y - height / 2);
       if (!n.id.startsWith('proposal-')) {
         updatedPositions.push({ id: n.id, position_x: x, position_y: y });
       }
       return { ...n, position: { x, y } };
     });
+
     setNodes(nextNodes);
+    fitView({ padding: 0.22, duration: 450 });
     if (updatedPositions.length > 0) {
       try {
         await apiClient.batchUpdatePositions(activeWorkspaceId, updatedPositions);
@@ -673,7 +738,7 @@ const ResearchCanvasFlow: React.FC = () => {
         console.error('Failed to persist auto-layout positions:', err);
       }
     }
-  }, [activeWorkspaceId, isReplayMode, nodes, setNodes]);
+  }, [activeWorkspaceId, isReplayMode, nodes, edges, setNodes, fitView]);
 
   return (
     <div className={`flex-1 min-h-0 flex flex-col relative overflow-hidden ${viewMode === 'overview' ? 'bg-[#f4f7f7]' : 'bg-white'}`}>
@@ -764,7 +829,7 @@ const ResearchCanvasFlow: React.FC = () => {
       ) : viewMode === 'list' ? (
         /* Clean List / Grid View */
         <div className="flex-1 min-h-0 overflow-auto bg-slate-50">
-          <WorkspaceListView nodes={rawNodes} />
+          <WorkspaceListView nodes={rawNodes} edges={edges} />
         </div>
       ) : nodes.length === 0 ? (
         !isReplayMode && rawNodes.length === 0 && !dismissedOnboarding ? (
@@ -799,6 +864,7 @@ const ResearchCanvasFlow: React.FC = () => {
             nodesConnectable={!isReplayMode}
             deleteKeyCode={isReplayMode ? null : 'Backspace'}
             onNodeDragStop={onNodeDragStop}
+            onMoveEnd={handleMoveEnd}
             onEdgesDelete={onEdgesDelete}
             nodeTypes={nodeTypes as any}
             fitView
@@ -827,11 +893,69 @@ const ResearchCanvasFlow: React.FC = () => {
             )}
 
             <div className="absolute top-3 right-4 z-10">
-              <ResearchProgressBar nodes={rawNodes} />
+              <ResearchProgressBar nodes={rawNodes} stages={workflowStages} />
             </div>
           </ReactFlow>
         </div>
       )}
+      <Dialog
+        isOpen={pendingConnection !== null}
+        onClose={() => { if (!savingEdge) setPendingConnection(null); }}
+        title="Define Semantic Relationship"
+        description="Specify why these research items are connected."
+      >
+        <form onSubmit={submitPendingEdge} className="space-y-3 text-xs">
+          <div>
+            <label htmlFor="edge-rel-type" className="block font-medium text-slate-700 mb-1">
+              Relationship type
+            </label>
+            <select
+              id="edge-rel-type"
+              value={edgeLabel}
+              onChange={(e) => setEdgeLabel(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 p-2 text-xs bg-white"
+            >
+              {[
+                'provides',
+                'supports',
+                'contradicts',
+                'motivates',
+                'tests',
+                'uses',
+                'produces',
+                'resolves',
+                'extends',
+                'related_to',
+              ].map((rel) => (
+                <option key={rel} value={rel}>
+                  {rel}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="edge-rel-rationale" className="block font-medium text-slate-700 mb-1">
+              Rationale (optional)
+            </label>
+            <textarea
+              id="edge-rel-rationale"
+              rows={2}
+              value={edgeRationale}
+              onChange={(e) => setEdgeRationale(e.target.value)}
+              placeholder="Briefly explain why this connection holds..."
+              className="w-full rounded-lg border border-slate-200 p-2 text-xs resize-none"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="ghost" disabled={savingEdge} onClick={() => setPendingConnection(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={savingEdge}>
+              Create Connection
+            </Button>
+          </div>
+        </form>
+      </Dialog>
       <Dialog isOpen={newItem !== null} onClose={() => { if (!savingItem) setNewItem(null); }}
         title={newItem ? `Add ${newItem.type === 'question' ? 'research question' : newItem.type}` : undefined}>
         {newItem && (

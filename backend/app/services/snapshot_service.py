@@ -110,6 +110,16 @@ class SnapshotService:
         if not snapshot:
             return None
 
+        # Preserve subsequent history: record a safety snapshot of live state prior to restoring
+        SnapshotService.capture_snapshot(
+            workspace_id=workspace_id,
+            event_type="pre_restore",
+            title=f"Pre-Restore State (before {snapshot.title[:40]})",
+            description=f"Automatic preservation of live graph before restoring snapshot {snapshot.id}.",
+            db=db,
+            extra_metadata={"restoring_to_snapshot_id": snapshot.id},
+        )
+
         # Clear existing live canvas nodes & edges
         db.query(CanvasEdge).filter(CanvasEdge.workspace_id == workspace_id).delete()
         db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).delete()

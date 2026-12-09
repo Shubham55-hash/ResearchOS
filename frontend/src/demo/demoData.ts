@@ -17,9 +17,22 @@ export interface DemoEdgeSpec {
 }
 
 export const DEMO_WORKSPACE_PAYLOAD = {
-  name: 'Intelligent Energy Demand Forecasting',
+  name: '[Guided Demo] Energy Demand Forecasting',
   domain: 'Energy & Machine Learning',
   description: 'Improving Electricity Demand Forecasting Using Machine Learning.',
+};
+
+export const RECORDED_ILLUSTRATIVE_RESULT = {
+  mode: 'recorded' as const,
+  label: 'Recorded Demonstration Scenario (Illustrative)',
+  baselineModel: 'Ridge Regression',
+  enhancedModel: 'HistGradientBoosting',
+  baselineMaeMw: 94.76,
+  enhancedMaeMw: 38.97,
+  maeReductionPct: 58.9,
+  rowsCount: 2160,
+  summaryText:
+    '[Recorded Demo] Illustrative benchmark: Ridge baseline 94.76 MW MAE vs HistGradientBoosting 38.97 MW MAE (58.9% error reduction). Switch to Live Execution Mode to train on CPU.',
 };
 
 export const DEMO_NODES: Record<string, DemoNodeSpec> = {

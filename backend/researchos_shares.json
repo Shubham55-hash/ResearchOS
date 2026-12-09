@@ -166,5 +166,149 @@
     "workspace_name": "Share Token Persistence Lab",
     "created_at": "2026-12-06T10:03:08.396306+00:00",
     "mode": "read_only"
+  },
+  "share_071334ce5f59": {
+    "workspace_id": "ws-share-5a80f0b1",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-08T16:10:21.555422+00:00",
+    "mode": "read_only"
+  },
+  "share_c5ca978faa83": {
+    "workspace_id": "ws-tokenpersist-a6b4d102",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-08T16:10:22.192770+00:00",
+    "mode": "read_only"
+  },
+  "share_6a1e3871ba7c": {
+    "workspace_id": "ws-share-6d853f57",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-08T16:16:06.889101+00:00",
+    "mode": "read_only"
+  },
+  "share_2098af36dd6b": {
+    "workspace_id": "ws-tokenpersist-f6de874b",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-08T16:16:07.127106+00:00",
+    "mode": "read_only"
+  },
+  "share_deab4572c7c4": {
+    "workspace_id": "ws-share-5d1d043f",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-08T16:18:12.814450+00:00",
+    "mode": "read_only"
+  },
+  "share_e2f6e49da9fa": {
+    "workspace_id": "ws-tokenpersist-f0fca6a8",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-08T16:18:13.007361+00:00",
+    "mode": "read_only"
+  },
+  "share_8254596f280d": {
+    "workspace_id": "ws-share-efcf482c",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-08T16:24:41.628011+00:00",
+    "mode": "read_only"
+  },
+  "share_7594c8e5da60": {
+    "workspace_id": "ws-tokenpersist-9b4119d8",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-08T16:24:41.804796+00:00",
+    "mode": "read_only"
+  },
+  "share_19d6a3607c13": {
+    "workspace_id": "ws-share-b682d01c",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-08T16:25:47.315668+00:00",
+    "mode": "read_only"
+  },
+  "share_de5c3c4b9af8": {
+    "workspace_id": "ws-tokenpersist-b547aeb0",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-08T16:25:47.541183+00:00",
+    "mode": "read_only"
+  },
+  "share_c7314006c56d": {
+    "workspace_id": "ws-share-9a9906e6",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-09T15:04:39.051320+00:00",
+    "mode": "read_only"
+  },
+  "share_eb87328dfd4d": {
+    "workspace_id": "ws-tokenpersist-1f3a9b35",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-09T15:04:39.380758+00:00",
+    "mode": "read_only"
+  },
+  "share_9605bf091082": {
+    "workspace_id": "ws-share-c00db237",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-09T15:05:49.207750+00:00",
+    "mode": "read_only"
+  },
+  "share_079e3aa9543d": {
+    "workspace_id": "ws-tokenpersist-5b120054",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-09T15:05:49.390708+00:00",
+    "mode": "read_only"
+  },
+  "share_7b4d35510530": {
+    "workspace_id": "ws-share-b4915153",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-09T15:07:57.657536+00:00",
+    "mode": "read_only"
+  },
+  "share_4b88646b734d": {
+    "workspace_id": "ws-tokenpersist-da39d5c8",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-09T15:07:57.824737+00:00",
+    "mode": "read_only"
+  },
+  "share_3429ec0fad1a": {
+    "workspace_id": "ws-share-162b625e",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-09T15:08:52.807618+00:00",
+    "mode": "read_only"
+  },
+  "share_5d47cd083439": {
+    "workspace_id": "ws-tokenpersist-d05f4541",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-09T15:08:53.079029+00:00",
+    "mode": "read_only"
+  },
+  "share_c9ecb966aca3": {
+    "workspace_id": "ws-share-992898fe",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-09T15:32:16.320325+00:00",
+    "mode": "read_only"
+  },
+  "share_d5698cd95073": {
+    "workspace_id": "ws-tokenpersist-82428168",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-09T15:32:16.457033+00:00",
+    "mode": "read_only"
+  },
+  "share_62bce2abfc8b": {
+    "workspace_id": "ws-share-f9f9760c",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-09T15:33:38.541453+00:00",
+    "mode": "read_only"
+  },
+  "share_f478c4c6e63c": {
+    "workspace_id": "ws-tokenpersist-fcb46f61",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-09T15:33:38.683675+00:00",
+    "mode": "read_only"
+  },
+  "share_7ee4e7845946": {
+    "workspace_id": "ws-share-b95b2f30",
+    "workspace_name": "Read Only Share Test",
+    "created_at": "2026-12-09T15:55:18.035134+00:00",
+    "mode": "read_only"
+  },
+  "share_6a5f55888dd9": {
+    "workspace_id": "ws-tokenpersist-e04372f1",
+    "workspace_name": "Share Token Persistence Lab",
+    "created_at": "2026-12-09T15:55:18.333867+00:00",
+    "mode": "read_only"
   }
 }

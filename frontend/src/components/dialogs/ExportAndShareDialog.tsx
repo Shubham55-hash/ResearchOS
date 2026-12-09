@@ -33,6 +33,7 @@ export const ExportAndShareDialog: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'export' | 'bundle' | 'share'>('export');
   const [downloading, setDownloading] = useState<string | null>(null);
   const [shareInfo, setShareInfo] = useState<ShareLinkResponse | null>(null);
+  const [shareLinks, setShareLinks] = useState<Array<{ share_token: string; revoked: boolean; read_only_path: string; created_at?: string }>>([]);
   const [copied, setCopied] = useState<string | null>(null);
   const [importJsonText, setImportJsonText] = useState('');
   const [importing, setImporting] = useState(false);
@@ -46,6 +47,9 @@ export const ExportAndShareDialog: React.FC = () => {
     if (isExportDialogOpen) {
       setActiveTab(activeWorkspaceId ? 'export' : 'bundle');
       setError(null);
+      if (activeWorkspaceId) {
+        apiClient.listShareLinks(activeWorkspaceId).then(setShareLinks).catch(() => {});
+      }
     }
   }, [isExportDialogOpen, activeWorkspaceId]);
 
@@ -191,12 +195,40 @@ export const ExportAndShareDialog: React.FC = () => {
     }
   };
 
+  const handleExportHtmlReport = async () => {
+    if (!activeWorkspaceId) return;
+    setDownloading('html');
+    try {
+      const html = await apiClient.exportReportHtml(activeWorkspaceId);
+      triggerDownload(`research_report_${activeWorkspaceId}.html`, html, 'text/html');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to export HTML report.');
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const handleExportJsonReport = async () => {
+    if (!activeWorkspaceId) return;
+    setDownloading('report-json');
+    try {
+      const data = await apiClient.exportReportJson(activeWorkspaceId);
+      triggerDownload(`research_report_${activeWorkspaceId}.json`, JSON.stringify(data, null, 2), 'application/json');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to export JSON report.');
+    } finally {
+      setDownloading(null);
+    }
+  };
+
   const handleCreateShareLink = async () => {
     if (!activeWorkspaceId) return;
     setDownloading('link');
     try {
       const res = await apiClient.createShareLink(activeWorkspaceId);
       setShareInfo(res);
+      const updated = await apiClient.listShareLinks(activeWorkspaceId);
+      setShareLinks(updated);
       addTimelineEvent({
         agent: 'Sharing Engine',
         action: `Generated Read-Only Share Token (${res.share_token})`,
@@ -206,6 +238,18 @@ export const ExportAndShareDialog: React.FC = () => {
       setError(err?.message || 'Failed to generate share link.');
     } finally {
       setDownloading(null);
+    }
+  };
+
+  const handleRevokeShareLink = async (token: string) => {
+    if (!activeWorkspaceId) return;
+    try {
+      await apiClient.revokeShareLink(activeWorkspaceId, token);
+      const updated = await apiClient.listShareLinks(activeWorkspaceId);
+      setShareLinks(updated);
+      if (shareInfo?.share_token === token) setShareInfo(null);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to revoke share link.');
     }
   };
 
@@ -298,15 +342,35 @@ export const ExportAndShareDialog: React.FC = () => {
                     Executive summary in standard Markdown (.md) linking questions, hypotheses, papers, and benchmark outcomes.
                   </p>
                 </div>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={handleExportSynthesis}
-                  disabled={downloading === 'synthesis'}
-                  icon={<Download className="w-3.5 h-3.5 text-teal-600" />}
-                >
-                  {downloading === 'synthesis' ? 'Exporting...' : 'Download Markdown (.md)'}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={handleExportSynthesis}
+                    disabled={downloading === 'synthesis'}
+                    icon={<Download className="w-3.5 h-3.5 text-teal-600" />}
+                  >
+                    {downloading === 'synthesis' ? 'Exporting...' : 'Markdown (.md)'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={handleExportHtmlReport}
+                    disabled={downloading === 'html'}
+                    icon={<Download className="w-3.5 h-3.5 text-indigo-600" />}
+                  >
+                    {downloading === 'html' ? 'Exporting...' : '11-Section HTML'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={handleExportJsonReport}
+                    disabled={downloading === 'report-json'}
+                    icon={<Download className="w-3.5 h-3.5 text-slate-600" />}
+                  >
+                    {downloading === 'report-json' ? 'Exporting...' : '11-Section JSON'}
+                  </Button>
+                </div>
               </div>
 
               {/* Bibliography */}
@@ -546,6 +610,27 @@ export const ExportAndShareDialog: React.FC = () => {
                   </div>
 
                   <a href={shareUrl} target="_blank" rel="noopener noreferrer" className="inline-block font-medium text-teal-800 underline">Open shared canvas</a>
+                </div>
+              )}
+
+              {shareLinks.length > 0 && (
+                <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-700">Issued Share Links</div>
+                  {shareLinks.map((lnk) => (
+                    <div key={lnk.share_token} className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200">
+                      <span className="font-mono text-slate-700 truncate">{lnk.share_token}</span>
+                      {lnk.revoked ? (
+                        <Badge variant="slate" size="sm">Revoked</Badge>
+                      ) : (
+                        <button
+                          onClick={() => handleRevokeShareLink(lnk.share_token)}
+                          className="text-rose-600 hover:underline font-medium shrink-0"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

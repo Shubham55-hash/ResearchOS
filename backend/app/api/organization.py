@@ -106,26 +106,47 @@ def edit_topic(workspace_id: str, topic_id: str, payload: TopicEdit, db: Session
 
 
 @router.get("/search")
-def search(workspace_id: str, q: str = Query(min_length=1, max_length=200), limit: int = Query(50, ge=1, le=200), db: Session = Depends(get_db)):
+def search(
+    workspace_id: str,
+    q: str = Query(min_length=1, max_length=200),
+    node_type: str | None = Query(default=None),
+    topic_id: str | None = Query(default=None),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
     verify_workspace(workspace_id, db)
     papers = {p.id: p for p in db.query(Paper).filter_by(workspace_id=workspace_id)}
     runs = {r.id: r for r in db.query(ExperimentRun).filter_by(workspace_id=workspace_id)}
     nodes = db.query(CanvasNode).filter_by(workspace_id=workspace_id).all()
     topics = {n.id: n.title for n in nodes if n.node_type == "topic"}
     topic_text = {}
+    topic_members: set[str] = set()
     for edge in db.query(CanvasEdge).filter_by(workspace_id=workspace_id, label="contains"):
         topic_text[edge.target] = topic_text.get(edge.target, "") + " " + topics.get(edge.source, "")
+        if topic_id and edge.source == topic_id:
+            topic_members.add(edge.target)
+
     results = []
     for node in nodes:
+        if node_type and node.node_type != node_type:
+            continue
+        if topic_id and node.id != topic_id and node.id not in topic_members:
+            continue
         meta = node.node_metadata or {}
         text = searchable_text(node, papers.get(meta.get("paper_id"))) + topic_text.get(node.id, "")
+        if meta.get("extracted_text"):
+            text += " " + str(meta["extracted_text"])
         run = runs.get(meta.get("run_id"))
         if run:
             text += " " + str(run.configuration) + " " + str(run.metrics) + " " + (run.error_message or "")
         at = text.casefold().find(q.strip().casefold())
         if at >= 0:
-            results.append({"node_id": node.id, "title": node.title, "node_type": node.node_type,
-                            "excerpt": text[max(0, at - 70):at + 180]})
+            results.append({
+                "node_id": node.id,
+                "title": node.title,
+                "node_type": node.node_type,
+                "excerpt": text[max(0, at - 70):at + 180],
+            })
     return results[:limit]
 
 

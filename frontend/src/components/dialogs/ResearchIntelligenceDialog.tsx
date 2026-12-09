@@ -59,6 +59,7 @@ export const ResearchIntelligenceDialog: React.FC = () => {
 
   // Tab 2: Memories state
   const [memories, setMemories] = useState<ResearchMemory[]>([]);
+  const [memorySummary, setMemorySummary] = useState<Record<string, any[]> | null>(null);
   const [diagnoseQuery, setDiagnoseQuery] = useState('');
   const [diagnosisResult, setDiagnosisResult] = useState<ErrorDiagnosisResponse | null>(null);
   const [isDiagnosing, setIsDiagnosing] = useState(false);
@@ -90,8 +91,12 @@ export const ResearchIntelligenceDialog: React.FC = () => {
         const data = await apiClient.listEvidenceConflicts(activeWorkspaceId);
         setConflicts(data);
       } else if (tab === 'memories') {
-        const data = await apiClient.listResearchMemories(activeWorkspaceId);
+        const [data, summaryData] = await Promise.all([
+          apiClient.listResearchMemories(activeWorkspaceId),
+          apiClient.getComprehensiveMemorySummary(activeWorkspaceId).catch(() => null),
+        ]);
         setMemories(data);
+        setMemorySummary(summaryData);
       } else if (tab === 'recommendations') {
         const data = await apiClient.listExperimentRecommendations(activeWorkspaceId);
         setRecommendations(data);
@@ -657,6 +662,27 @@ export const ResearchIntelligenceDialog: React.FC = () => {
               )}
             </div>
 
+            {/* 6-Type Persistent Research Memory Overview (Feature 31) */}
+            {memorySummary && (
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                {[
+                  ['knowledge_memory', 'Knowledge'],
+                  ['experiment_memory', 'Experiments'],
+                  ['failure_memory', 'Failures'],
+                  ['fix_memory', 'Fixes'],
+                  ['decision_memory', 'Decisions'],
+                  ['agent_memory', 'Agents'],
+                ].map(([key, label]) => (
+                  <div key={key} className="p-2 rounded-lg bg-white border border-neutral-200 text-center">
+                    <div className="text-sm font-bold text-neutral-900">
+                      {memorySummary[key]?.length ?? 0}
+                    </div>
+                    <div className="text-[10px] text-neutral-500 uppercase tracking-wide">{label}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {/* Past Memories Timeline */}
             <div className="flex-1 overflow-y-auto space-y-3 pr-1">
               <div className="text-xs font-semibold text-neutral-700 px-1">
@@ -737,7 +763,25 @@ export const ResearchIntelligenceDialog: React.FC = () => {
               <span>
                 Rule-based recommendations derived from empirical outcomes. All proposals require researcher approval.
               </span>
-              <span className="font-mono text-[11px] text-neutral-400">{recommendations.length} proposals</span>
+              <div className="flex items-center space-x-2">
+                <span className="font-mono text-[11px] text-neutral-400">{recommendations.length} proposals</span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={async () => {
+                    if (!activeWorkspaceId) return;
+                    setLoading(true);
+                    try {
+                      const nextRecs = await apiClient.generateRecommendations(activeWorkspaceId);
+                      setRecommendations(nextRecs);
+                    } finally {
+                      setLoading(false);
+                    }
+                  }}
+                >
+                  Refresh Proposals
+                </Button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto space-y-4 pr-1">

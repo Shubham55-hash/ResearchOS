@@ -1,106 +1,155 @@
 import uuid
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
+
 from app.models.experiment import ExperimentRun
-from app.models.intelligence import ExperimentRecommendation
+from app.models.intelligence import ExperimentRecommendation, ResearchMemory
+from app.models.workspace import Workspace
+from app.services.experiment_runner import LocalExperimentRunner
+from app.services.intelligence.research_memory import ResearchMemoryService
 
 
 class NextBestExperimentEngine:
-    """Rule-based recommendation engine for proposing principled next experiments.
-    Transparently applies heuristic scientific rules rather than claiming autonomous discovery.
-    """
+    """Recommends validated, memory-aware next experiments without fabricating runtime or performance estimates."""
 
     @classmethod
     def generate_recommendations_for_run(
         cls, run: ExperimentRun, db: Session
     ) -> List[ExperimentRecommendation]:
-        """Generates editable next-best-experiment proposals based on a finalized experiment run."""
         if run.status != "completed":
             return []
 
-        existing = db.query(ExperimentRecommendation).filter(
-            ExperimentRecommendation.workspace_id == run.workspace_id,
-            ExperimentRecommendation.source_experiment_id == run.id,
-        ).all()
+        existing = (
+            db.query(ExperimentRecommendation)
+            .filter(
+                ExperimentRecommendation.workspace_id == run.workspace_id,
+                ExperimentRecommendation.source_experiment_id == run.id,
+            )
+            .all()
+        )
         if existing:
             return existing
 
+        ws = db.query(Workspace).filter(Workspace.id == run.workspace_id).first()
+        ws_obj = (ws.description or ws.name) if ws else "Workspace research objective"
         m = run.metrics or {}
-        cfg = run.configuration or {}
-        mae_imp = m.get("mae_improvement_pct", 40.0)
-        curr_model = cfg.get("model_type", "hist_gradient_boosting")
+        cfg = dict(run.configuration or {})
+        curr_model = str(cfg.get("model_type") or cfg.get("enhanced_model") or "hist_gradient_boosting").lower()
+        task_type = m.get("task_type") or run.template_type or "electricity_forecasting_comparison"
+        measured_sec = round(float(run.runtime_seconds or 0.0), 2)
+        baseline_note = f"Measured baseline CPU execution time: {measured_sec}s (single-thread worker)."
 
-        recommendations = []
-
-        # Proposal 1: Architectural Ablation (Bagging vs Boosting)
-        rec1_id = f"rec-{uuid.uuid4().hex[:10]}"
-        target_model = "random_forest" if curr_model != "random_forest" else "hist_gradient_boosting"
-        rec1 = ExperimentRecommendation(
-            id=rec1_id,
-            workspace_id=run.workspace_id,
-            source_experiment_id=run.id,
-            recommendation_type="architecture_ablation",
-            title=f"Ablation: Evaluate {target_model.replace('_', ' ').title()} vs Current GBDT",
-            research_question="Does bagging (Random Forest) provide superior resilience against out-of-distribution temperature anomalies compared to gradient boosted decision trees?",
-            motivating_result=f"Current model achieved {m.get('enhanced_mae_mw', 'N/A')} MW MAE ({mae_imp}% error reduction). Verifying whether boosting inductive bias or ensemble bagging drives performance.",
-            what_will_change=f"Switch model_type from '{curr_model}' to '{target_model}'.",
-            what_will_remain_fixed="Dataset (electricity_demand.csv), chronological train/test split, autoregressive lag offsets, and evaluation metrics.",
-            expected_value="Isolates the architectural performance gain, clarifying whether tree boosting or feature engineering accounts for the majority of predictive variance.",
-            estimated_resources="CPU Runtime: ~0.45 seconds • Single process • Memory: ~45 MB RAM",
-            proposed_configuration={
-                **cfg,
-                "model_type": target_model,
-                "n_estimators": 60,
-            },
-            status="proposed",
+        failed_memories = (
+            db.query(ResearchMemory)
+            .filter(ResearchMemory.workspace_id == run.workspace_id, ResearchMemory.outcome == "failure")
+            .all()
         )
-        recommendations.append(rec1)
+        failed_patterns = {fm.error_pattern for fm in failed_memories if fm.error_pattern}
 
-        # Proposal 2: Multi-Day Lookback Expansion
-        rec2_id = f"rec-{uuid.uuid4().hex[:10]}"
-        rec2 = ExperimentRecommendation(
-            id=rec2_id,
-            workspace_id=run.workspace_id,
-            source_experiment_id=run.id,
-            recommendation_type="feature_expansion",
-            title="Extended Horizon: 48-Hour Autoregressive Lookback",
-            research_question="Does incorporating a 48-hour lag horizon improve weekend-to-weekday transition accuracy compared to a 24-hour lookback window?",
-            motivating_result="Residual error traces show increased variance during Monday morning ramp-up intervals.",
-            what_will_change="Expand lag_hours from [1, 2, 24] to [1, 2, 24, 48].",
-            what_will_remain_fixed=f"Model architecture ({curr_model}), evaluation split ratio (0.20), random seed ({cfg.get('random_state', 42)}).",
-            expected_value="Expected to reduce boundary transition error by 4-7% on Monday and post-holiday trading intervals.",
-            estimated_resources="CPU Runtime: ~0.30 seconds • Single process • Memory: ~38 MB RAM",
-            proposed_configuration={
-                **cfg,
-                "lag_hours": [1, 2, 24, 48],
-                "n_estimators": 50,
-            },
-            status="proposed",
-        )
-        recommendations.append(rec2)
+        candidates: List[Dict[str, Any]] = []
 
-        # Proposal 3: Hyperparameter Optimization (Capacity & Regularization)
-        rec3_id = f"rec-{uuid.uuid4().hex[:10]}"
-        rec3 = ExperimentRecommendation(
-            id=rec3_id,
-            workspace_id=run.workspace_id,
-            source_experiment_id=run.id,
-            recommendation_type="hyperparameter_tuning",
-            title="Capacity Optimization: Deep Trees with Conservative Estimators",
-            research_question="Can deeper tree representations (max_depth=10) capture non-linear diurnal temperature sensitivities without causing empirical holdout overfitting?",
-            motivating_result=f"Current max_depth=6 achieved R²={m.get('enhanced_r2', 0.98)}, suggesting potential under-capacity during extreme temperature spikes.",
-            what_will_change="Increase max_depth from 6 to 10; increase n_estimators to 80.",
-            what_will_remain_fixed="Dataset, feature formulation, holdout test split.",
-            expected_value="Tests whether non-linear temperature inflection curves can be better fitted during peak summer/winter hours.",
-            estimated_resources="CPU Runtime: ~0.38 seconds • Single process • Memory: ~50 MB RAM",
-            proposed_configuration={
-                **cfg,
-                "max_depth": 10,
-                "n_estimators": 80,
-            },
-            status="proposed",
+        # Candidate 1: Architectural Comparison (Pick an unattempted model architecture)
+        model_pool = (
+            ["lightgbm", "random_forest", "hist_gradient_boosting"]
+            if task_type == "classification"
+            else ["lightgbm", "random_forest", "hist_gradient_boosting", "ridge"]
         )
-        recommendations.append(rec3)
+        alt_model = next((cand for cand in model_pool if cand != curr_model), "random_forest")
+        for cand in model_pool:
+            if cand != curr_model:
+                trial_cfg = {**cfg, "model_type": cand, "n_estimators": 60}
+                prior = ResearchMemoryService.check_prior_attempt(run.workspace_id, trial_cfg, db)
+                if not prior.get("already_attempted"):
+                    alt_model = cand
+                    break
+
+        metric_summary = (
+            f"Accuracy={round(float(m.get('enhanced_accuracy', 0)) * 100, 1)}%"
+            if task_type == "classification"
+            else f"MAE={m.get('enhanced_mae_mw', m.get('enhanced_mae', 'N/A'))}"
+        )
+        candidates.append({
+            "type": "architecture_ablation",
+            "title": f"Model Comparison: Evaluate {alt_model.replace('_', ' ').title()} vs {curr_model.replace('_', ' ').title()}",
+            "question": f"How does {alt_model.replace('_', ' ').title()} compare against {curr_model.replace('_', ' ').title()} toward '{ws_obj[:90]}'?",
+            "motivating_result": f"Baseline run '{run.name}' recorded {metric_summary}. Comparing alternative model families isolates inductive bias.",
+            "change": f"Switch model_type from '{curr_model}' to '{alt_model}' with n_estimators=60.",
+            "fixed": f"Same dataset, split (test_size={cfg.get('test_size', 0.2)}), and random_state={cfg.get('random_state', 42)}.",
+            "expected": "Measures whether another model family lowers holdout error on the identical evaluation partition.",
+            "raw_cfg": {**cfg, "model_type": alt_model, "n_estimators": 60, "parent_experiment_id": run.id},
+        })
+
+        # Candidate 2: Feature / Horizon variation (Template-aware & schema-safe!)
+        if task_type in {"electricity_forecasting_comparison", "time_series_forecasting"}:
+            next_lags = [1, 2, 24, 48] if cfg.get("lag_hours") != [1, 2, 24, 48] else [1, 2, 12, 24]
+            candidates.append({
+                "type": "feature_expansion",
+                "title": f"Feature Sensitivity: Test Lag Horizon {next_lags}",
+                "question": "Does adjusting the autoregressive lag horizon improve error across multi-day transitions?",
+                "motivating_result": f"Current run used lag_hours={cfg.get('lag_hours', [1, 2, 24])} achieving {metric_summary}.",
+                "change": f"Update lag_hours to {next_lags}.",
+                "fixed": f"Model ({curr_model}), dataset, split ratio, and random seed ({cfg.get('random_state', 42)}).",
+                "expected": "Tests whether longer/different temporal lookbacks capture cyclic dependencies not seen at 24h.",
+                "raw_cfg": {**cfg, "lag_hours": next_lags, "n_estimators": 50, "parent_experiment_id": run.id},
+            })
+        else:
+            split_next = 0.25 if float(cfg.get("test_size", 0.2)) == 0.2 else 0.2
+            candidates.append({
+                "type": "split_sensitivity",
+                "title": f"Holdout Stability Check (test_size={split_next})",
+                "question": f"Do conclusions for {curr_model} remain consistent under an alternate {int((1-split_next)*100)}/{int(split_next*100)} split?",
+                "motivating_result": f"Previous run evaluated only test_size={cfg.get('test_size', 0.2)} ({metric_summary}).",
+                "change": f"Adjust test_size from {cfg.get('test_size', 0.2)} to {split_next}.",
+                "fixed": f"Dataset, target/feature columns, model ({curr_model}), and seed ({cfg.get('random_state', 42)}).",
+                "expected": "Checks holdout sensitivity to partition size before reporting final generalization.",
+                "raw_cfg": {**cfg, "test_size": split_next, "parent_experiment_id": run.id},
+            })
+
+        # Candidate 3: Capacity tuning (skip excessive trees if Timeout occurred in Failure Memory)
+        safe_est = 40 if "Timeout" in str(failed_patterns) else (80 if int(cfg.get("n_estimators", 50)) != 80 else 120)
+        safe_depth = 8 if int(cfg.get("max_depth", 6)) != 8 else 10
+        candidates.append({
+            "type": "hyperparameter_tuning",
+            "title": f"Capacity Check: max_depth={safe_depth}, n_estimators={safe_est}",
+            "question": f"Does tuning tree depth to {safe_depth} improve validation score without overfitting on the holdout set?",
+            "motivating_result": f"Run '{run.name}' used max_depth={cfg.get('max_depth', 6)}, n_estimators={cfg.get('n_estimators', 50)}.",
+            "change": f"Set max_depth={safe_depth} and n_estimators={safe_est}.",
+            "fixed": "Dataset, feature pipeline, holdout split, and evaluation metrics.",
+            "expected": "Actual performance difference will be measured only upon local CPU execution.",
+            "raw_cfg": {**cfg, "max_depth": safe_depth, "n_estimators": safe_est, "parent_experiment_id": run.id},
+        })
+
+        recommendations: List[ExperimentRecommendation] = []
+        for spec in candidates:
+            raw_cfg = spec["raw_cfg"]
+            prior = ResearchMemoryService.check_prior_attempt(run.workspace_id, raw_cfg, db)
+            try:
+                validated_cfg = LocalExperimentRunner.validate_configuration(
+                    raw_cfg, db=db, workspace_id=run.workspace_id, template_type=run.template_type
+                )
+            except Exception:
+                validated_cfg = raw_cfg
+
+            change_note = spec["change"]
+            if prior.get("already_attempted"):
+                change_note += f" (Note: similar config previously yielded {prior.get('previous_outcome')}: {prior.get('experiment_name')})"
+
+            rec = ExperimentRecommendation(
+                id=f"rec-{uuid.uuid4().hex[:10]}",
+                workspace_id=run.workspace_id,
+                source_experiment_id=run.id,
+                recommendation_type=spec["type"],
+                title=spec["title"],
+                research_question=spec["question"],
+                motivating_result=spec["motivating_result"],
+                what_will_change=change_note,
+                what_will_remain_fixed=spec["fixed"],
+                expected_value=spec["expected"],
+                estimated_resources=baseline_note,
+                proposed_configuration=validated_cfg,
+                status="proposed",
+            )
+            recommendations.append(rec)
 
         db.add_all(recommendations)
         db.commit()
@@ -126,11 +175,14 @@ class NextBestExperimentEngine:
         config_override: Optional[Dict[str, Any]],
         db: Session,
     ) -> Optional[ExperimentRecommendation]:
-        rec = db.query(ExperimentRecommendation).filter(
-            ExperimentRecommendation.workspace_id == workspace_id,
-            ExperimentRecommendation.id == rec_id,
-        ).first()
-
+        rec = (
+            db.query(ExperimentRecommendation)
+            .filter(
+                ExperimentRecommendation.workspace_id == workspace_id,
+                ExperimentRecommendation.id == rec_id,
+            )
+            .first()
+        )
         if not rec:
             return None
 

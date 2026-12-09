@@ -1,34 +1,93 @@
-import os
-import csv
-import time
-import math
 import hashlib
 import json
-import platform
-import traceback
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Tuple
-import numpy as np
-import sklearn
+from typing import Any, Dict, List, Optional
+
 from sqlalchemy.orm import Session
 
-from sklearn.linear_model import Ridge
-from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
-
+from app.database import SessionLocal
+from app.models.canvas import CanvasEdge, CanvasNode
+from app.models.dataset import Dataset
 from app.models.experiment import ExperimentRun
-from app.models.canvas import CanvasNode, CanvasEdge
 from app.services.snapshot_service import SnapshotService
 
 
+SUPPORTED_TEMPLATES = {
+    "electricity_forecasting_comparison",
+    "time_series_forecasting",
+    "regression",
+    "classification",
+    "model_comparison",
+    "feature_ablation",
+    "hyperparameter_comparison",
+}
+
+SUPPORTED_MODELS = {
+    "hist_gradient_boosting",
+    "random_forest",
+    "ridge",
+    "lightgbm",
+    "logistic_regression",
+}
+
+_BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_LIVE_LOGS_DIR = os.path.join(tempfile.gettempdir(), "researchos_exp_logs")
+os.makedirs(_LIVE_LOGS_DIR, exist_ok=True)
+
+_PROCESS_LOCK = threading.Lock()
+_RUNNING_PROCESSES: Dict[str, subprocess.Popen] = {}
+_CANCELLED_RUNS: set[str] = set()
+
+
+def _normalize_model_name(raw_model: Any) -> str:
+    if not isinstance(raw_model, str):
+        return "hist_gradient_boosting"
+    low = raw_model.lower().strip()
+    if "lgb" in low or "lightgbm" in low or "light_gbm" in low:
+        return "lightgbm"
+    if "hist" in low or "gbdt" in low:
+        return "hist_gradient_boosting"
+    if "forest" in low:
+        return "random_forest"
+    if "logistic" in low:
+        return "logistic_regression"
+    if "ridge" in low or "linear" in low:
+        return "ridge"
+    return low
+
+
 class LocalExperimentRunner:
-    """Executes deterministic, CPU-only ML experiments on local datasets without cloud dependencies."""
+    """Executes deterministic CPU ML experiments in isolated subprocesses with resource & timeout guards."""
 
     @staticmethod
-    def validate_configuration(config: Dict[str, Any]) -> Dict[str, Any]:
-        """Validates all experiment parameters and returns normalized configuration."""
-        dataset_path = config.get("dataset_path") or "experiments/datasets/electricity_demand.csv"
-        # Resolve path relative to workspace root
+    def validate_configuration(
+        config: Dict[str, Any],
+        db: Optional[Session] = None,
+        workspace_id: Optional[str] = None,
+        template_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Validates experiment parameters and resolves dataset paths safely."""
+        cfg = dict(config or {})
+        dataset_id = cfg.get("dataset_id")
+        dataset_path = cfg.get("dataset_path")
+
+        if dataset_id and db is not None and workspace_id:
+            ds = db.query(Dataset).filter_by(workspace_id=workspace_id, id=dataset_id).first()
+            if not ds:
+                raise ValueError(f"Dataset '{dataset_id}' not found in workspace.")
+            dataset_path = ds.file_path
+            if not cfg.get("target_column") and ds.default_target:
+                cfg["target_column"] = ds.default_target
+            if not cfg.get("feature_columns") and ds.default_features:
+                cfg["feature_columns"] = ds.default_features
+
+        dataset_path = dataset_path or "experiments/datasets/electricity_demand.csv"
         if not os.path.isabs(dataset_path):
             dataset_path = os.path.abspath(dataset_path)
 
@@ -36,258 +95,251 @@ class LocalExperimentRunner:
             raise ValueError(f"Dataset file not found at: {dataset_path}")
 
         test_size = 0.2
-        if "test_size" in config:
-            test_size = float(config["test_size"])
-        elif "train_split_ratio" in config:
-            test_size = round(1.0 - float(config["train_split_ratio"]), 2)
+        if "test_size" in cfg and cfg["test_size"] is not None:
+            test_size = float(cfg["test_size"])
+        elif "train_split_ratio" in cfg and cfg["train_split_ratio"] is not None:
+            test_size = round(1.0 - float(cfg["train_split_ratio"]), 4)
 
         if test_size < 0.05 or test_size > 0.5:
-            raise ValueError("test_size must be between 0.05 and 0.5 for valid temporal evaluation.")
+            raise ValueError("test_size must be between 0.05 and 0.5 for valid evaluation.")
 
-        n_estimators = int(config.get("n_estimators", 50))
+        n_estimators = int(cfg.get("n_estimators", 50))
         if n_estimators < 5 or n_estimators > 300:
             raise ValueError("n_estimators must be between 5 and 300.")
 
-        raw_model = config.get("model_type") or config.get("enhanced_model", "hist_gradient_boosting")
-        if isinstance(raw_model, str):
-            raw_model_lower = raw_model.lower()
-            if "hist" in raw_model_lower:
-                model_type = "hist_gradient_boosting"
-            elif "forest" in raw_model_lower:
-                model_type = "random_forest"
-            elif "ridge" in raw_model_lower:
-                model_type = "ridge"
-            else:
-                model_type = raw_model_lower
-        else:
-            model_type = "hist_gradient_boosting"
+        max_depth = int(cfg.get("max_depth", 6) or 6)
+        if max_depth < 2 or max_depth > 20:
+            raise ValueError("max_depth must be between 2 and 20.")
 
-        if model_type not in ["hist_gradient_boosting", "random_forest", "ridge"]:
-            raise ValueError("model_type must be one of: 'hist_gradient_boosting', 'random_forest', 'ridge'.")
+        learning_rate = float(cfg.get("learning_rate", 0.1))
+        if learning_rate <= 0.0 or learning_rate > 1.0:
+            raise ValueError("learning_rate must be between 0.001 and 1.0.")
 
-        return {
+        timeout_seconds = int(cfg.get("timeout_seconds", 45))
+        if timeout_seconds < 5 or timeout_seconds > 120:
+            raise ValueError("timeout_seconds must be between 5 and 120.")
+
+        raw_model = cfg.get("model_type") or cfg.get("enhanced_model", "hist_gradient_boosting")
+        model_type = _normalize_model_name(raw_model)
+        if model_type not in SUPPORTED_MODELS:
+            raise ValueError(
+                f"Unsupported model_type '{model_type}'. Choose from: {sorted(SUPPORTED_MODELS)}."
+            )
+
+        raw_lags = cfg.get("lag_hours", [1, 2, 24])
+        lag_hours = [int(x) for x in raw_lags if int(x) >= 1] if isinstance(raw_lags, list) else [1, 2, 24]
+        if not lag_hours:
+            lag_hours = [1, 2, 24]
+
+        raw_rolls = cfg.get("rolling_windows", [6, 24])
+        rolling_windows = [int(x) for x in raw_rolls if int(x) >= 2] if isinstance(raw_rolls, list) else [6, 24]
+
+        friendly_model_map = {
+            "lightgbm": "LightGBM",
+            "hist_gradient_boosting": "HistGradientBoosting",
+            "random_forest": "RandomForest",
+            "ridge": "Ridge",
+            "logistic_regression": "LogisticRegression",
+        }
+        normalized: Dict[str, Any] = {
             "dataset_path": dataset_path,
             "test_size": test_size,
+            "train_split_ratio": round(1.0 - test_size, 4),
             "n_estimators": n_estimators,
-            "max_depth": int(config.get("max_depth", 6)),
-            "random_state": int(config.get("random_state", 42)),
+            "max_depth": max_depth,
+            "learning_rate": learning_rate,
+            "random_state": int(cfg.get("random_state", 42)),
             "model_type": model_type,
-            "lag_hours": [1, 2, 24],
+            "enhanced_model": friendly_model_map.get(model_type, model_type),
+            "lag_hours": lag_hours,
+            "rolling_windows": rolling_windows,
+            "use_calendar_features": bool(cfg.get("use_calendar_features", True)),
+            "use_temperature_feature": bool(cfg.get("use_temperature_feature", True)),
+            "timeout_seconds": timeout_seconds,
         }
+        for optional_key in (
+            "dataset_id",
+            "target_column",
+            "feature_columns",
+            "parent_experiment_id",
+            "what_if_question",
+            "reproduction_plan",
+        ):
+            if cfg.get(optional_key) is not None:
+                normalized[optional_key] = cfg[optional_key]
+
+        # Validate dataset compatibility against target & template when template specified
+        if template_type and template_type.lower() in SUPPORTED_TEMPLATES:
+            from app.services.dataset_service import DatasetService
+            compat = DatasetService.validate_compatibility(
+                dataset_path=dataset_path,
+                template_type=template_type,
+                target_column=normalized.get("target_column"),
+                feature_columns=normalized.get("feature_columns"),
+            )
+            if not compat["compatible"]:
+                raise ValueError(" ; ".join(compat["issues"]))
+            normalized["target_column"] = compat["resolved_target"]
+            normalized["feature_columns"] = compat["resolved_features"]
+
+        return normalized
+
+    @staticmethod
+    def get_live_log_text(run_id: str) -> str:
+        log_path = os.path.join(_LIVE_LOGS_DIR, f"{run_id}.log")
+        if os.path.exists(log_path):
+            try:
+                with open(log_path, "r", encoding="utf-8") as f:
+                    return f.read()
+            except Exception:
+                return ""
+        return ""
+
+    @staticmethod
+    def cancel_running_experiment(run_id: str) -> bool:
+        with _PROCESS_LOCK:
+            _CANCELLED_RUNS.add(run_id)
+            proc = _RUNNING_PROCESSES.get(run_id)
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+            return True
+        return False
+
+    @staticmethod
+    def run_experiment_async(workspace_id: str, run_id: str) -> None:
+        """Spawn a daemon thread that runs the isolated worker so API returns immediately and SSE streams logs."""
+        def _bg():
+            db = SessionLocal()
+            try:
+                run = db.query(ExperimentRun).filter_by(workspace_id=workspace_id, id=run_id).first()
+                if run and run.status == "approved":
+                    LocalExperimentRunner.run_experiment(run, db)
+            finally:
+                db.close()
+
+        t = threading.Thread(target=_bg, daemon=True, name=f"exp-worker-{run_id}")
+        t.start()
 
     @staticmethod
     def run_experiment(run: ExperimentRun, db: Session) -> ExperimentRun:
-        """Executes the full local CPU experiment pipeline."""
+        """Execute the experiment in a resource-bounded CPU worker subprocess."""
         start_time = time.perf_counter()
-        logs_list: List[str] = []
+        live_log_path = os.path.join(_LIVE_LOGS_DIR, f"{run.id}.log")
+        try:
+            if os.path.exists(live_log_path):
+                os.remove(live_log_path)
+        except Exception:
+            pass
 
-        def log(msg: str):
-            ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
-            line = f"[{ts}] {msg}"
-            logs_list.append(line)
+        with _PROCESS_LOCK:
+            _CANCELLED_RUNS.discard(run.id)
 
         try:
-            log(f"Starting local CPU experiment: {run.name}")
-            log(f"Runner architecture: Local CPU (Thread pool: Single machine)")
-
-            # Validate parameters
-            config = LocalExperimentRunner.validate_configuration(run.configuration)
+            config = LocalExperimentRunner.validate_configuration(
+                run.configuration,
+                db=db,
+                workspace_id=run.workspace_id,
+                template_type=run.template_type,
+            )
             run.configuration = config
             run.status = "running"
+            run.logs = f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] Starting isolated CPU worker...\n"
             db.commit()
 
-            # Step 1: Load and validate dataset
-            log(f"Step 1: Loading dataset from {os.path.basename(config['dataset_path'])}...")
-            records: List[Dict[str, Any]] = []
-            with open(config["dataset_path"], "r", encoding="utf-8") as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    records.append({
-                        "timestamp": row["timestamp"],
-                        "demand_mw": float(row["demand_mw"]),
-                        "temperature_c": float(row["temperature_c"]),
-                        "hour_of_day": int(row["hour_of_day"]),
-                        "day_of_week": int(row["day_of_week"]),
-                        "is_weekend": int(row["is_weekend"]),
-                    })
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                in_path = os.path.join(tmp_dir, "job_input.json")
+                out_path = os.path.join(tmp_dir, "job_output.json")
+                with open(in_path, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "run_id": run.id,
+                            "name": run.name,
+                            "template_type": run.template_type,
+                            "configuration": config,
+                            "live_log_path": live_log_path,
+                        },
+                        f,
+                    )
 
-            if len(records) < 50:
-                raise ValueError(f"Dataset contains only {len(records)} rows; minimum 50 required.")
-
-            log(f"Successfully loaded and validated {len(records)} hourly time-series records.")
-
-            # Step 2: Feature Engineering & Temporal Split
-            log("Step 2: Constructing autoregressive lags and calendar features...")
-            demands = [r["demand_mw"] for r in records]
-            temps = [r["temperature_c"] for r in records]
-            hours = [r["hour_of_day"] for r in records]
-            dows = [r["day_of_week"] for r in records]
-            weekends = [r["is_weekend"] for r in records]
-
-            max_lag = 24
-            features_baseline = []
-            features_enhanced = []
-            targets = []
-            timestamps_clean = []
-
-            for i in range(max_lag, len(records)):
-                target = demands[i]
-                lag_1 = demands[i - 1]
-                lag_2 = demands[i - 2]
-                lag_24 = demands[i - 24]
-                rolling_24 = sum(demands[i - 24:i]) / 24.0
-
-                temp = temps[i]
-                hr = hours[i]
-                dow = dows[i]
-                is_wk = weekends[i]
-
-                # Cyclical hour encoding
-                sin_hr = math.sin(2 * math.pi * hr / 24)
-                cos_hr = math.cos(2 * math.pi * hr / 24)
-
-                # Baseline: Simple autoregressive lags only
-                features_baseline.append([lag_1, lag_24])
-
-                # Enhanced: Autoregressive lags + rolling average + weather + calendar
-                features_enhanced.append([
-                    lag_1, lag_2, lag_24, rolling_24,
-                    temp, hr, dow, is_wk, sin_hr, cos_hr
-                ])
-                targets.append(target)
-                timestamps_clean.append(records[i]["timestamp"])
-
-            X_base = np.array(features_baseline)
-            X_enh = np.array(features_enhanced)
-            y = np.array(targets)
-
-            # Strict chronological train-test split (no lookahead leakage!)
-            n_samples = len(y)
-            test_count = int(n_samples * config["test_size"])
-            train_count = n_samples - test_count
-
-            X_base_train, X_base_test = X_base[:train_count], X_base[train_count:]
-            X_enh_train, X_enh_test = X_enh[:train_count], X_enh[train_count:]
-            y_train, y_test = y[:train_count], y[train_count:]
-            test_ts = timestamps_clean[train_count:]
-
-            log(f"Chronological split: Train = {train_count} hours, Out-of-time Test = {test_count} hours.")
-
-            # Step 3: Train Baseline Model
-            log("Step 3: Training Baseline Model (Autoregressive Ridge Persistence)...")
-            t_base_start = time.perf_counter()
-            baseline_model = Ridge(alpha=1.0)
-            baseline_model.fit(X_base_train, y_train)
-            base_train_ms = round((time.perf_counter() - t_base_start) * 1000, 2)
-            y_pred_base = baseline_model.predict(X_base_test)
-            log(f"Baseline model trained in {base_train_ms} ms.")
-
-            # Step 4: Train Feature-Enhanced Model
-            log(f"Step 4: Training Feature-Enhanced Model ({config['model_type']})...")
-            t_enh_start = time.perf_counter()
-            if config["model_type"] == "hist_gradient_boosting":
-                enh_model = HistGradientBoostingRegressor(
-                    max_iter=config["n_estimators"],
-                    max_depth=config["max_depth"],
-                    random_state=config["random_state"],
+                env = {
+                    **os.environ,
+                    "PYTHONPATH": _BACKEND_DIR + os.pathsep + os.environ.get("PYTHONPATH", ""),
+                    "OMP_NUM_THREADS": "1",
+                    "OPENBLAS_NUM_THREADS": "1",
+                    "MKL_NUM_THREADS": "1",
+                    "NUMEXPR_NUM_THREADS": "1",
+                    "LOKY_MAX_CPU_COUNT": "1",
+                }
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "app.services.experiment_worker", in_path, out_path],
+                    cwd=os.getcwd(),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
                 )
-            elif config["model_type"] == "random_forest":
-                enh_model = RandomForestRegressor(
-                    n_estimators=config["n_estimators"],
-                    max_depth=config["max_depth"],
-                    random_state=config["random_state"],
-                    n_jobs=1,
+                with _PROCESS_LOCK:
+                    _RUNNING_PROCESSES[run.id] = proc
+
+                try:
+                    _, stderr_txt = proc.communicate(timeout=int(config.get("timeout_seconds", 45)))
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    raise TimeoutError(
+                        f"Experiment timed out after {config.get('timeout_seconds', 45)}s CPU limit."
+                    )
+                finally:
+                    with _PROCESS_LOCK:
+                        _RUNNING_PROCESSES.pop(run.id, None)
+
+                with _PROCESS_LOCK:
+                    was_cancelled = run.id in _CANCELLED_RUNS
+                    _CANCELLED_RUNS.discard(run.id)
+
+                if was_cancelled:
+                    run.status = "cancelled"
+                    run.runtime_seconds = round(time.perf_counter() - start_time, 2)
+                    run.logs = LocalExperimentRunner.get_live_log_text(run.id) + "\n[CANCELLED] Terminated by researcher."
+                    run.updated_at = datetime.now(timezone.utc)
+                    db.commit()
+                    db.refresh(run)
+                    return run
+
+                if not os.path.exists(out_path):
+                    raise RuntimeError(f"Worker exited (code {proc.returncode}) without result: {stderr_txt[:400]}")
+
+                with open(out_path, "r", encoding="utf-8") as f:
+                    worker_res = json.load(f)
+
+            if worker_res.get("status") != "completed":
+                raise RuntimeError(
+                    f"[{worker_res.get('error_category', 'model_error')}] "
+                    f"{worker_res.get('error_message', 'Worker execution failed')}"
                 )
-            else:
-                enh_model = Ridge(alpha=0.5)
 
-            enh_model.fit(X_enh_train, y_train)
-            enh_train_ms = round((time.perf_counter() - t_enh_start) * 1000, 2)
-            y_pred_enh = enh_model.predict(X_enh_test)
-            log(f"Feature-Enhanced model trained on local CPU in {enh_train_ms} ms.")
+            metrics = worker_res["metrics"]
+            preds = worker_res["predictions_summary"]
+            total_runtime = float(worker_res["runtime_seconds"])
+            logs_txt = worker_res["logs"]
+            dataset_hash = worker_res.get("dataset_hash", "unknown")
+            row_count = int(worker_res.get("dataset_row_count", 0))
+            env_info = worker_res.get("env_info", {})
 
-            # Step 5: Calculate Real Metrics
-            log("Step 5: Evaluating test metrics and baseline comparison...")
-            base_mae = float(mean_absolute_error(y_test, y_pred_base))
-            enh_mae = float(mean_absolute_error(y_test, y_pred_enh))
-            mae_improvement = float(((base_mae - enh_mae) / base_mae) * 100.0)
-
-            base_rmse = float(root_mean_squared_error(y_test, y_pred_base))
-            enh_rmse = float(root_mean_squared_error(y_test, y_pred_enh))
-            rmse_improvement = float(((base_rmse - enh_rmse) / base_rmse) * 100.0)
-
-            base_r2 = float(r2_score(y_test, y_pred_base))
-            enh_r2 = float(r2_score(y_test, y_pred_enh))
-
-            # Mean Absolute Percentage Error (MAPE)
-            base_mape = float(np.mean(np.abs((y_test - y_pred_base) / y_test)) * 100.0)
-            enh_mape = float(np.mean(np.abs((y_test - y_pred_enh) / y_test)) * 100.0)
-
-            metrics = {
-                "baseline_model": "Autoregressive Lag-1/Lag-24 Ridge",
-                "enhanced_model": f"{config['model_type'].replace('_', ' ').title()} (Engineered Lags + Weather)",
-                "baseline_mae_mw": round(base_mae, 2),
-                "enhanced_mae_mw": round(enh_mae, 2),
-                "mae_improvement_pct": round(mae_improvement, 2),
-                "baseline_rmse_mw": round(base_rmse, 2),
-                "enhanced_rmse_mw": round(enh_rmse, 2),
-                "rmse_improvement_pct": round(rmse_improvement, 2),
-                "baseline_r2": round(base_r2, 4),
-                "enhanced_r2": round(enh_r2, 4),
-                "baseline_mape_pct": round(base_mape, 2),
-                "enhanced_mape_pct": round(enh_mape, 2),
-                "train_samples": train_count,
-                "test_samples": test_count,
-                "baseline_train_time_ms": base_train_ms,
-                "enhanced_train_time_ms": enh_train_ms,
-            }
-
-            log(f"Baseline MAE: {metrics['baseline_mae_mw']} MW | Enhanced MAE: {metrics['enhanced_mae_mw']} MW")
-            log(f"Real Error Reduction: {metrics['mae_improvement_pct']}% MAE improvement over baseline.")
-            log(f"R² Score: Baseline {metrics['baseline_r2']} -> Enhanced {metrics['enhanced_r2']}")
-
-            # Step 6: Sample Predictions Summary for Visual Charting
-            log("Step 6: Generating actual vs predicted comparison summary...")
-            sample_step = max(1, test_count // 48)  # Sample ~48 points across test interval
-            predictions_summary = []
-            for idx in range(0, test_count, sample_step):
-                predictions_summary.append({
-                    "timestamp": test_ts[idx],
-                    "actual": round(float(y_test[idx]), 1),
-                    "baseline": round(float(y_pred_base[idx]), 1),
-                    "enhanced": round(float(y_pred_enh[idx]), 1),
-                    "error_baseline": round(abs(float(y_test[idx]) - float(y_pred_base[idx])), 1),
-                    "error_enhanced": round(abs(float(y_test[idx]) - float(y_pred_enh[idx])), 1),
-                })
-
-            total_runtime = round(time.perf_counter() - start_time, 2)
-            log(f"Experiment completed successfully in {total_runtime} seconds.")
-
-            # Compute Dataset and Configuration Fingerprints for Experiment Passport
-            dataset_hash = "unknown"
-            try:
-                with open(config["dataset_path"], "rb") as f:
-                    dataset_hash = hashlib.sha256(f.read()).hexdigest()
-            except Exception:
-                pass
-
-            config_str = json.dumps(config, sort_keys=True)
-            config_hash = hashlib.sha256(config_str.encode("utf-8")).hexdigest()
-
-            env_info = {
-                "os": platform.platform(),
-                "python_version": platform.python_version(),
-                "sklearn_version": getattr(sklearn, "__version__", "unknown"),
-                "numpy_version": getattr(np, "__version__", "unknown"),
-                "cpu_cores": os.cpu_count() or 1,
-                "processor": platform.processor() or "CPU",
-            }
+            config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode("utf-8")).hexdigest()
+            repro_plan = config.get("reproduction_plan") or {}
+            repro_status = repro_plan.get("fidelity_label") or "reproducible_cpu_deterministic"
 
             passport: Dict[str, Any] = {
                 "dataset_source": os.path.basename(config["dataset_path"]),
                 "dataset_full_path": config["dataset_path"],
                 "dataset_version": dataset_hash[:16],
-                "dataset_row_count": len(records),
+                "dataset_checksum": dataset_hash,
+                "dataset_row_count": row_count,
                 "experiment_name": run.name,
                 "template_type": run.template_type,
                 "configuration": config,
@@ -296,78 +348,96 @@ class LocalExperimentRunner:
                     "test_size": config["test_size"],
                     "n_estimators": config["n_estimators"],
                     "max_depth": config["max_depth"],
+                    "learning_rate": config["learning_rate"],
                     "lag_hours": config["lag_hours"],
+                    "rolling_windows": config["rolling_windows"],
                 },
                 "random_seed": config["random_state"],
-                "code_version": "researchos-v0.1-cpu-runner",
+                "code_version": "researchos-v0.2-worker-cpu",
                 "configuration_hash": config_hash[:16],
                 "environment": env_info,
                 "runtime_seconds": total_runtime,
                 "metrics": metrics,
-                "logs": "\n".join(logs_list),
+                "analysis": metrics.get("analysis", {}),
+                "logs": logs_txt,
                 "error_information": None,
-                "reproduction_status": "reproducible_cpu_deterministic",
+                "error_category": None,
+                "parent_experiment_id": config.get("parent_experiment_id"),
+                "reproduction_status": repro_status,
                 "executed_at": datetime.now(timezone.utc).isoformat(),
             }
 
-            # Update ExperimentRun in SQLite
             run.status = "completed"
             run.metrics = metrics
             run.passport = passport
-            run.predictions_summary = predictions_summary
+            run.predictions_summary = preds
             run.runtime_seconds = total_runtime
-            run.logs = "\n".join(logs_list)
+            run.logs = logs_txt
             run.error_message = None
             run.updated_at = datetime.now(timezone.utc)
 
-            # Materialize a Result node on the research canvas!
             LocalExperimentRunner._materialize_result_node(run, db)
 
             db.commit()
             db.refresh(run)
 
-            # Record Research DNA Snapshots
             try:
+                metric_note = (
+                    f"Accuracy: {round(metrics['enhanced_accuracy'] * 100, 1)}%"
+                    if metrics.get("task_type") == "classification"
+                    else f"MAE: {metrics.get('enhanced_mae_mw', metrics.get('enhanced_mae'))}"
+                )
                 SnapshotService.capture_snapshot(
                     workspace_id=run.workspace_id,
                     event_type="experiment_completed",
                     title=f"Experiment Completed: {run.name}",
-                    description=f"Local CPU training finished in {total_runtime}s. MAE: {metrics['enhanced_mae_mw']} MW ({metrics['mae_improvement_pct']}% error reduction).",
+                    description=f"Isolated CPU worker finished in {total_runtime}s ({metric_note}).",
                     db=db,
                     extra_metadata={"run_id": run.id, "metrics": metrics},
                 )
                 SnapshotService.capture_snapshot(
                     workspace_id=run.workspace_id,
                     event_type="result_created",
-                    title=f"Result Materialized: {metrics['enhanced_mae_mw']} MW MAE",
+                    title=f"Result Materialized: {metric_note}",
                     description=f"Generated result node connected to {run.name}.",
                     db=db,
                     extra_metadata={"run_id": run.id},
                 )
-            except Exception as snap_err:
-                log(f"[WARN] Failed to record snapshot: {snap_err}")
+            except Exception:
+                pass
 
-            # Record Research Memory & Generate Next-Best-Experiment Recommendations
             try:
                 from app.services.intelligence.research_memory import ResearchMemoryService
                 from app.services.intelligence.next_best_experiment import NextBestExperimentEngine
                 ResearchMemoryService.record_experiment_memory(run, db)
                 NextBestExperimentEngine.generate_recommendations_for_run(run, db)
-            except Exception as intell_err:
-                log(f"[WARN] Failed to record research memory or recommendations: {intell_err}")
+            except Exception:
+                pass
 
             return run
 
         except Exception as e:
             total_runtime = round(time.perf_counter() - start_time, 2)
             err_msg = str(e)
-            log(f"[ERROR] Execution failed: {err_msg}")
-            log(traceback.format_exc())
+            if isinstance(e, TimeoutError):
+                err_cat = "timeout_error"
+            elif err_msg.startswith("[") and "]" in err_msg:
+                err_cat = err_msg[1 : err_msg.index("]")]
+            elif any(k in err_msg.lower() for k in ("dataset", "file not found", "column", "rows", "csv")):
+                err_cat = "dataset_error"
+            elif any(k in err_msg.lower() for k in ("test_size", "n_estimators", "max_depth", "learning_rate", "split")):
+                err_cat = "parameter_error"
+            else:
+                err_cat = "model_error"
+
+            ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
+            prior_logs = LocalExperimentRunner.get_live_log_text(run.id) or (run.logs or "")
+            full_logs = f"{prior_logs}\n[{ts}] [ERROR:{err_cat}] {err_msg}".strip()
 
             run.status = "failed"
             run.error_message = err_msg
             run.runtime_seconds = total_runtime
-            run.logs = "\n".join(logs_list)
+            run.logs = full_logs
             run.updated_at = datetime.now(timezone.utc)
             run.passport = {
                 "experiment_name": run.name,
@@ -375,15 +445,46 @@ class LocalExperimentRunner:
                 "configuration": run.configuration,
                 "runtime_seconds": total_runtime,
                 "metrics": {},
-                "logs": run.logs,
+                "logs": full_logs,
                 "error_information": err_msg,
+                "error_category": err_cat,
                 "reproduction_status": "execution_failed",
                 "executed_at": datetime.now(timezone.utc).isoformat(),
             }
+
+            # Automatically persist a Failure canvas node for failure traceability
+            fail_node_id = f"node-failure-{run.id[-8:]}"
+            if not db.query(CanvasNode).filter_by(workspace_id=run.workspace_id, id=fail_node_id).first():
+                exp_node = db.query(CanvasNode).filter(
+                    CanvasNode.workspace_id == run.workspace_id,
+                    CanvasNode.node_type == "experiment",
+                    CanvasNode.node_metadata["run_id"].as_string() == run.id,
+                ).first()
+                db.add(CanvasNode(
+                    id=fail_node_id,
+                    workspace_id=run.workspace_id,
+                    node_type="failure",
+                    title=f"Failure: {run.name[:45]}",
+                    summary=f"[{err_cat}] {err_msg[:220]}",
+                    status="failed",
+                    source=run.id,
+                    position_x=(exp_node.position_x if exp_node else 680.0),
+                    position_y=(exp_node.position_y + 160.0 if exp_node else 320.0),
+                    node_metadata={"run_id": run.id, "category": err_cat},
+                ))
+                if exp_node:
+                    db.add(CanvasEdge(
+                        id=f"edge-exp-fail-{run.id[-6:]}",
+                        workspace_id=run.workspace_id,
+                        source=exp_node.id,
+                        target=fail_node_id,
+                        label="produces",
+                        edge_type="smoothstep",
+                    ))
+
             db.commit()
             db.refresh(run)
 
-            # Record failure in Research Memory for future diagnosis
             try:
                 from app.services.intelligence.research_memory import ResearchMemoryService
                 ResearchMemoryService.record_experiment_memory(run, db)
@@ -394,8 +495,7 @@ class LocalExperimentRunner:
 
     @staticmethod
     def _materialize_result_node(run: ExperimentRun, db: Session):
-        """Creates or updates a Result node and connecting edge on the research canvas upon run completion."""
-        # Check if an existing experiment node exists
+        """Create or update a Result node linked to the Experiment node (handles both regression & classification)."""
         exp_node = db.query(CanvasNode).filter(
             CanvasNode.workspace_id == run.workspace_id,
             CanvasNode.node_type == "experiment",
@@ -405,13 +505,22 @@ class LocalExperimentRunner:
         base_x = exp_node.position_x if exp_node else 760.0
         base_y = exp_node.position_y if exp_node else 300.0
 
-        m = run.metrics
+        m = run.metrics or {}
         res_node_id = f"node-result-{run.id[-6:]}"
         existing_result = db.query(CanvasNode).filter(CanvasNode.id == res_node_id).first()
 
-        summary_text = (
-            f"Mean absolute error (MAE): {m['enhanced_mae_mw']} MW vs. {m['baseline_mae_mw']} MW for the baseline."
-        )
+        if m.get("task_type") == "classification":
+            summary_text = (
+                f"Accuracy: {round(float(m.get('enhanced_accuracy', 0)) * 100, 1)}% "
+                f"(F1={m.get('enhanced_f1', 0):.3f}) vs baseline {round(float(m.get('baseline_accuracy', 0)) * 100, 1)}%."
+            )
+        else:
+            unit = m.get("unit", "MW")
+            unit_suffix = f" {unit}" if unit == "MW" else ""
+            summary_text = (
+                f"Mean absolute error (MAE): {m.get('enhanced_mae_mw', m.get('enhanced_mae', 'N/A'))}{unit_suffix} "
+                f"vs. {m.get('baseline_mae_mw', m.get('baseline_mae', 'N/A'))}{unit_suffix} for the baseline."
+            )
 
         if not existing_result:
             result_node = CanvasNode(
@@ -432,15 +541,14 @@ class LocalExperimentRunner:
             db.add(result_node)
 
             if exp_node:
-                edge = CanvasEdge(
+                db.add(CanvasEdge(
                     id=f"edge-exp-res-{run.id[-6:]}",
                     workspace_id=run.workspace_id,
                     source=exp_node.id,
                     target=res_node_id,
                     label="produces",
                     edge_type="smoothstep",
-                )
-                db.add(edge)
+                ))
         else:
             existing_result.summary = summary_text
             existing_result.node_metadata = {
@@ -449,3 +557,70 @@ class LocalExperimentRunner:
                 "runtime_sec": run.runtime_seconds,
             }
             existing_result.updated_at = datetime.now(timezone.utc)
+
+    @staticmethod
+    def compare_runs(baseline: ExperimentRun, candidate: ExperimentRun) -> Dict[str, Any]:
+        """Feature 27: Check dataset & split compatibility and compare measured metrics across two runs."""
+        bp = baseline.passport or {}
+        cp = candidate.passport or {}
+        bc = baseline.configuration or {}
+        cc = candidate.configuration or {}
+        bm = baseline.metrics or {}
+        cm = candidate.metrics or {}
+
+        warnings: List[str] = []
+        compatible = True
+
+        if bp.get("dataset_version") and cp.get("dataset_version") and bp["dataset_version"] != cp["dataset_version"]:
+            compatible = False
+            warnings.append(
+                f"Dataset checksum mismatch ({bp['dataset_version']} vs {cp['dataset_version']}); direct comparison may be invalid."
+            )
+        if bc.get("test_size") != cc.get("test_size"):
+            warnings.append(
+                f"Evaluation split differs ({bc.get('test_size')} vs {cc.get('test_size')})."
+            )
+        if (bm.get("task_type") == "classification") != (cm.get("task_type") == "classification"):
+            compatible = False
+            warnings.append("Runs belong to different task types (e.g., regression vs classification).")
+
+        deltas: Dict[str, Any] = {}
+        if bm.get("task_type") == "classification" and cm.get("task_type") == "classification":
+            b_acc = float(bm.get("enhanced_accuracy", 0.0))
+            c_acc = float(cm.get("enhanced_accuracy", 0.0))
+            b_f1 = float(bm.get("enhanced_f1", 0.0))
+            c_f1 = float(cm.get("enhanced_f1", 0.0))
+            deltas = {
+                "metric": "accuracy",
+                "baseline_accuracy": b_acc,
+                "candidate_accuracy": c_acc,
+                "accuracy_delta_pct_pts": round((c_acc - b_acc) * 100.0, 2),
+                "f1_delta": round(c_f1 - b_f1, 4),
+            }
+        else:
+            b_mae = float(bm.get("enhanced_mae_mw", bm.get("enhanced_mae", 0.0)) or 0.0)
+            c_mae = float(cm.get("enhanced_mae_mw", cm.get("enhanced_mae", 0.0)) or 0.0)
+            b_r2 = float(bm.get("enhanced_r2", 0.0) or 0.0)
+            c_r2 = float(cm.get("enhanced_r2", 0.0) or 0.0)
+            pct = ((b_mae - c_mae) / max(1e-6, b_mae)) * 100.0 if b_mae > 0 else 0.0
+            deltas = {
+                "metric": "mae",
+                "baseline_mae": round(b_mae, 3),
+                "candidate_mae": round(c_mae, 3),
+                "mae_delta": round(c_mae - b_mae, 3),
+                "mae_improvement_pct": round(pct, 2),
+                "r2_delta": round(c_r2 - b_r2, 4),
+            }
+
+        return {
+            "baseline_run_id": baseline.id,
+            "candidate_run_id": candidate.id,
+            "compatible": compatible,
+            "warnings": warnings,
+            "deltas": deltas,
+            "scientific_interpretation": (
+                "Both runs share the same dataset version; observed metric changes reflect configuration differences under this evaluation split."
+                if compatible
+                else "Comparison flagged dataset or task differences; interpret metric differences with caution."
+            ),
+        }
