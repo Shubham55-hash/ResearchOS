@@ -3,18 +3,25 @@ from sqlalchemy.orm import Session
 from app.models.workspace import Workspace
 from app.models.canvas import CanvasNode
 from app.models.experiment import ExperimentRun
+from app.models.agent_task import AgentTask
+from app.models.organization import OrganizationSuggestion
 
 
 def compute_workspace_workflow(workspace_id: str, db: Session) -> Dict[str, Any]:
-    """Derive research progress and the single primary recommended next action from actual workspace state."""
+    """Derive research progress, live workspace counts, and the single primary recommended next action."""
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if not ws:
         return {}
 
     nodes: List[CanvasNode] = db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).all()
     runs: List[ExperimentRun] = db.query(ExperimentRun).filter(ExperimentRun.workspace_id == workspace_id).all()
+    pending_tasks = db.query(AgentTask).filter(AgentTask.workspace_id == workspace_id, AgentTask.status == "proposed").count()
+    pending_org = db.query(OrganizationSuggestion).filter(
+        OrganizationSuggestion.workspace_id == workspace_id,
+        OrganizationSuggestion.status == "proposed",
+    ).count()
 
-    docs = [n for n in nodes if n.node_type in {"paper", "webpage"}]
+    docs = [n for n in nodes if n.node_type in {"paper", "document", "webpage"}]
     datasets = [n for n in nodes if n.node_type == "dataset"]
     analyzed_docs = [n for n in docs if isinstance((n.node_metadata or {}).get("analysis"), dict)]
     unanalyzed_docs = [n for n in docs if not isinstance((n.node_metadata or {}).get("analysis"), dict)]
@@ -25,6 +32,7 @@ def compute_workspace_workflow(workspace_id: str, db: Session) -> Dict[str, Any]
     completed_runs = [r for r in runs if r.status == "completed"]
     failed_runs = [r for r in runs if r.status == "failed"]
     pending_runs = [r for r in runs if r.status in {"proposed", "approved"}]
+    pending_approvals = pending_tasks + pending_org + len([r for r in runs if r.status == "proposed"])
 
     stages = {
         "collect": len(docs) > 0 or len(datasets) > 0,
@@ -32,6 +40,16 @@ def compute_workspace_workflow(workspace_id: str, db: Session) -> Dict[str, Any]
         "hypothesize": len(hypotheses) > 0,
         "experiment": len(completed_runs) > 0 or len(failed_runs) > 0,
         "evaluate": len(completed_runs) > 0 and any(bool(r.metrics) for r in completed_runs),
+        "share": False,
+    }
+
+    counts = {
+        "sources": len(docs) + len(datasets),
+        "evidence": len(evidence_nodes),
+        "hypotheses": len(hypotheses),
+        "completed_experiments": len(completed_runs),
+        "pending_approvals": pending_approvals,
+        "total_nodes": len(nodes),
     }
 
     accomplished: List[str] = []
@@ -123,6 +141,7 @@ def compute_workspace_workflow(workspace_id: str, db: Session) -> Dict[str, Any]
         "workspace_id": workspace_id,
         "objective": ws.description or "",
         "stages": stages,
+        "counts": counts,
         "accomplished": accomplished,
         "missing": missing,
         "next_action": next_action,

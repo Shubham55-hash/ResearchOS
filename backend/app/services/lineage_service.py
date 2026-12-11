@@ -20,6 +20,7 @@ class LineageService:
 
         nodes_by_type: Dict[str, List[CanvasNode]] = {
             "question": [],
+            "evidence": [],
             "paper": [],
             "hypothesis": [],
             "experiment": [],
@@ -35,8 +36,12 @@ class LineageService:
         # Map to 6 canonical lineage stages:
         # 1. Question
         q_node = nodes_by_type["question"][0] if nodes_by_type["question"] else None
-        # 2. Evidence (Paper)
-        ev_node = nodes_by_type["paper"][0] if nodes_by_type["paper"] else None
+        # 2. Evidence (Prefer dedicated evidence node; fall back to paper/document when absent)
+        ev_node = (
+            nodes_by_type["evidence"][0]
+            if nodes_by_type["evidence"]
+            else (nodes_by_type["paper"][0] if nodes_by_type["paper"] else None)
+        )
         # 3. Hypothesis
         hyp_node = nodes_by_type["hypothesis"][0] if nodes_by_type["hypothesis"] else None
         # 4. Experiment

@@ -22,6 +22,9 @@ import {
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { apiClient } from '../../api/client';
 import { Button } from '../ui/Button';
+import { NodeAnnotations } from './NodeAnnotations';
+import { ResearchCopilotPanel } from './ResearchCopilotPanel';
+import { ExperimentRunResponse } from '../../types/api';
 
 const NODE_EXPLANATIONS: Record<string, { what: string; why: string }> = {
   paper: {
@@ -89,12 +92,13 @@ export const ContextualInspector: React.FC = () => {
     setExperimentDialogOpen,
     setActiveExperimentRunId,
     setOrganizationDialogOpen,
+    setDocumentReaderNodeId,
     openPassport,
     openIntelligenceTab,
     triggerGraphRefresh,
   } = useWorkspaceStore();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'evidence' | 'notes' | 'details'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'evidence' | 'notes' | 'details' | 'copilot'>('overview');
   const [copied, setCopied] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editTitle, setEditTitle] = useState('');
@@ -106,17 +110,20 @@ export const ContextualInspector: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [workflow, setWorkflow] = useState<any>(null);
   const [factPreview, setFactPreview] = useState<any[] | null>(null);
   const [selectedFactIds, setSelectedFactIds] = useState<Record<string, boolean>>({});
   const [extractingFacts, setExtractingFacts] = useState(false);
+  const [expRunDetail, setExpRunDetail] = useState<ExperimentRunResponse | null>(null);
+  const [indepVar, setIndepVar] = useState('');
+  const [depVar, setDepVar] = useState('');
+  const [ctrlCond, setCtrlCond] = useState('');
+  const [valMethod, setValMethod] = useState('');
+  const [savingHypo, setSavingHypo] = useState(false);
+  const [docPages, setDocPages] = useState<Array<{ page: number; text: string }>>([]);
+  const [docQuestion, setDocQuestion] = useState('');
+  const [docAnswer, setDocAnswer] = useState<{ supported: boolean; answer: string; citations: Array<{ page: number; excerpt: string }> } | null>(null);
+  const [askingDoc, setAskingDoc] = useState(false);
   const [panelWidth, setPanelWidth] = useState<number>(360);
-
-  useEffect(() => {
-    if (isInspectorOpen && !selectedItem && activeWorkspaceId) {
-      apiClient.getWorkflow(activeWorkspaceId).then(setWorkflow).catch(() => {});
-    }
-  }, [isInspectorOpen, selectedItem, activeWorkspaceId]);
 
   const handleResizeStart = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -139,18 +146,33 @@ export const ContextualInspector: React.FC = () => {
       setEditTitle(selectedItem.title);
       setEditDescription(selectedItem.description || '');
       setEditStatus(selectedItem.status || 'active');
-      setPersonalNote(String(selectedItem.metadata?.notes || ''));
+      const rawNotes = selectedItem.metadata?.notes;
+      setPersonalNote(Array.isArray(rawNotes) ? '' : String(rawNotes || ''));
       const existingTags = Array.isArray(selectedItem.metadata?.tags)
         ? selectedItem.metadata.tags.join(', ')
         : (selectedItem.tags || []).join(', ');
       setTagsInput(existingTags);
       setDocCategory(String(selectedItem.metadata?.document_category || 'research_paper'));
+      setIndepVar(String(selectedItem.metadata?.independent_variable || ''));
+      setDepVar(String(selectedItem.metadata?.dependent_variable || ''));
+      setCtrlCond(String(selectedItem.metadata?.controlled_conditions || ''));
+      setValMethod(String(selectedItem.metadata?.validation_method || ''));
+      setExpRunDetail(null);
+      if ((selectedItem.type === 'experiment' || selectedItem.type === 'result') && activeWorkspaceId) {
+        const rid = selectedItem.metadata?.run_id || selectedItem.id.replace('node-exp-', 'exp-').replace('node-result-', 'exp-');
+        if (rid && !rid.startsWith('proposal-')) {
+          apiClient.getExperiment(activeWorkspaceId, rid).then(setExpRunDetail).catch(() => {});
+        }
+      }
       setIsEditing(false);
       setAnalysisError(null);
       setFactPreview(null);
+      setDocPages([]);
+      setDocAnswer(null);
+      setDocQuestion('');
       setActiveTab('overview');
     }
-  }, [selectedItem]);
+  }, [selectedItem, activeWorkspaceId]);
 
   if (!isInspectorOpen) return null;
 
@@ -239,22 +261,56 @@ export const ContextualInspector: React.FC = () => {
     setSaving(true);
     try {
       const tags = tagsInput.split(',').map((t) => t.trim()).filter(Boolean);
-      const updated = await apiClient.organization<any>(
-        activeWorkspaceId,
-        `/nodes/${selectedItem.id}/annotations`,
-        { notes: personalNote, tags },
-        'POST'
-      );
+      let latestMeta: Record<string, any> = { ...(selectedItem.metadata || {}), tags };
+      const updatedNode = await apiClient.updateNode(activeWorkspaceId, selectedItem.id, {
+        node_metadata: latestMeta,
+      });
+      latestMeta = updatedNode.node_metadata || latestMeta;
+      if (personalNote.trim()) {
+        const annotated = await apiClient.organization<any>(
+          activeWorkspaceId,
+          `/nodes/${selectedItem.id}/annotations`,
+          { kind: 'notes', text: personalNote.trim(), reference: null },
+          'POST'
+        );
+        latestMeta = annotated?.node_metadata || latestMeta;
+        setPersonalNote('');
+      }
       setSelectedItem({
         ...selectedItem,
         tags,
-        metadata: updated?.node_metadata || { ...(selectedItem.metadata || {}), notes: personalNote, tags },
+        metadata: latestMeta,
       });
       triggerGraphRefresh();
     } catch (err) {
       console.error('Failed to save notes:', err);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveHypothesisStructure = async () => {
+    if (!selectedItem || !activeWorkspaceId) return;
+    setSavingHypo(true);
+    try {
+      const updated = await apiClient.updateNode(activeWorkspaceId, selectedItem.id, {
+        node_metadata: {
+          ...(selectedItem.metadata || {}),
+          independent_variable: indepVar.trim(),
+          dependent_variable: depVar.trim(),
+          controlled_conditions: ctrlCond.trim(),
+          validation_method: valMethod.trim(),
+        },
+      });
+      setSelectedItem({
+        ...selectedItem,
+        metadata: updated.node_metadata || selectedItem.metadata,
+      });
+      triggerGraphRefresh();
+    } catch (err) {
+      console.error('Failed to save hypothesis variables:', err);
+    } finally {
+      setSavingHypo(false);
     }
   };
 
@@ -301,7 +357,7 @@ export const ContextualInspector: React.FC = () => {
           <div className="min-w-0">
             <div className="text-xs font-semibold text-slate-800 truncate">
               {selectedItem
-                ? ((selectedItem.type === 'paper' || selectedItem.type === 'webpage') && selectedItem.metadata?.document_category
+                ? ((selectedItem.type === 'paper' || selectedItem.type === 'document' || selectedItem.type === 'webpage') && selectedItem.metadata?.document_category
                     ? String(selectedItem.metadata.document_category).replace(/_/g, ' ').toUpperCase()
                     : selectedItem.type.replace(/_/g, ' ').toUpperCase())
                 : 'RESEARCH INSPECTOR'}
@@ -323,13 +379,13 @@ export const ContextualInspector: React.FC = () => {
 
       {selectedItem ? (
         <>
-          {/* 4 Redesign Tabs: Overview | Evidence | Notes | Details */}
-          <div className="px-4 pt-2 border-b border-slate-100 flex items-center gap-4 text-xs font-medium">
-            {(['overview', 'evidence', 'notes', 'details'] as const).map((tab) => (
+          {/* Tabs: Overview | Evidence | Notes | Details | Copilot */}
+          <div className="px-4 pt-2 border-b border-slate-100 flex items-center gap-3 text-xs font-medium overflow-x-auto">
+            {(['overview', 'evidence', 'notes', 'details', 'copilot'] as const).map((tab) => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
-                className={`pb-2.5 border-b-2 transition-colors capitalize cursor-pointer ${
+                className={`pb-2.5 border-b-2 transition-colors capitalize cursor-pointer shrink-0 ${
                   activeTab === tab
                     ? 'border-teal-600 text-teal-700 font-semibold'
                     : 'border-transparent text-slate-500 hover:text-slate-700'
@@ -340,6 +396,9 @@ export const ContextualInspector: React.FC = () => {
             ))}
           </div>
 
+          {activeTab === 'copilot' ? (
+            <ResearchCopilotPanel />
+          ) : (
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
             {activeTab === 'overview' && (
               <div className="space-y-4">
@@ -373,7 +432,7 @@ export const ContextualInspector: React.FC = () => {
                 )}
 
                 {/* Document classification for papers/documents */}
-                {(selectedItem.type === 'paper' || selectedItem.type === 'webpage') && (
+                {(selectedItem.type === 'paper' || selectedItem.type === 'document' || selectedItem.type === 'webpage') && (
                   <div className="p-3 rounded-xl border border-slate-200/80 bg-white space-y-1.5">
                     <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
                       Document Classification
@@ -389,11 +448,12 @@ export const ContextualInspector: React.FC = () => {
                             node_metadata: {
                               ...(selectedItem.metadata || {}),
                               document_category: nextCat,
+                              classification_overridden: true,
                             },
                           });
                           setSelectedItem({
                             ...selectedItem,
-                            metadata: updated.node_metadata || { ...(selectedItem.metadata || {}), document_category: nextCat },
+                            metadata: updated.node_metadata || { ...(selectedItem.metadata || {}), document_category: nextCat, classification_overridden: true },
                           });
                           triggerGraphRefresh();
                         } catch (err) {
@@ -411,54 +471,143 @@ export const ContextualInspector: React.FC = () => {
                   </div>
                 )}
 
+                {/* Node-Type Specific Structured Details */}
+                {selectedItem.type === 'hypothesis' && (
+                  <div className="p-3 rounded-xl border border-amber-200/80 bg-amber-50/30 space-y-2 text-xs">
+                    <div className="text-[10px] font-semibold text-amber-800 uppercase tracking-wider">
+                      Structured Hypothesis Design
+                    </div>
+                    <input
+                      type="text"
+                      value={indepVar}
+                      onChange={(e) => setIndepVar(e.target.value)}
+                      placeholder="Independent variable (e.g. Forecasting algorithm)"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={depVar}
+                      onChange={(e) => setDepVar(e.target.value)}
+                      placeholder="Dependent variable (e.g. Mean Absolute Error)"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={ctrlCond}
+                      onChange={(e) => setCtrlCond(e.target.value)}
+                      placeholder="Controlled conditions (e.g. Same dataset & split)"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={valMethod}
+                      onChange={(e) => setValMethod(e.target.value)}
+                      placeholder="Validation method (e.g. Chronological holdout)"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                    />
+                    <Button variant="outline" size="xs" loading={savingHypo} onClick={handleSaveHypothesisStructure}>
+                      Save Hypothesis Variables
+                    </Button>
+                  </div>
+                )}
+
+                {(selectedItem.type === 'experiment' || selectedItem.type === 'result') && expRunDetail && (
+                  <div className="p-3 rounded-xl border border-emerald-200/80 bg-emerald-50/30 space-y-1.5 text-xs">
+                    <div className="text-[10px] font-semibold text-emerald-800 uppercase tracking-wider">
+                      Experiment Specification &amp; Metrics
+                    </div>
+                    <div className="text-[11px] text-slate-700">
+                      <strong>Model:</strong> {String(expRunDetail.configuration?.enhanced_model || expRunDetail.configuration?.model_type || expRunDetail.template_type)}
+                    </div>
+                    <div className="text-[11px] text-slate-700">
+                      <strong>Dataset:</strong> {String(expRunDetail.configuration?.dataset_path || 'electricity_demand.csv')}
+                    </div>
+                    {expRunDetail.metrics && Object.keys(expRunDetail.metrics).length > 0 && (
+                      <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px] font-mono">
+                        <div className="bg-white rounded p-1.5 border border-emerald-200/60">
+                          MAE: {String(expRunDetail.metrics.enhanced_mae_mw ?? 'N/A')}
+                        </div>
+                        <div className="bg-white rounded p-1.5 border border-emerald-200/60">
+                          R²: {String(expRunDetail.metrics.enhanced_r2 ?? 'N/A')}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {selectedItem.type === 'evidence' && (
+                  <div className="p-3 rounded-xl border border-teal-200/80 bg-teal-50/40 space-y-1.5 text-xs">
+                    <div className="text-[10px] font-semibold text-teal-800 uppercase tracking-wider">
+                      Source Provenance
+                    </div>
+                    {selectedItem.metadata?.page_reference && (
+                      <div className="text-[11px] font-mono text-teal-700">
+                        Reference: {String(selectedItem.metadata.page_reference)}
+                      </div>
+                    )}
+                    {selectedItem.metadata?.excerpt && (
+                      <blockquote className="text-[11px] text-slate-700 italic border-l-2 border-teal-400 pl-2">
+                        &ldquo;{String(selectedItem.metadata.excerpt)}&rdquo;
+                      </blockquote>
+                    )}
+                    {selectedItem.metadata?.source_document_id && (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        icon={<BookOpen className="h-3 w-3 text-teal-600" />}
+                        onClick={() => setDocumentReaderNodeId(String(selectedItem.metadata.source_document_id))}
+                      >
+                        Open Source in Reader
+                      </Button>
+                    )}
+                  </div>
+                )}
+
                 {/* Contextual Research Actions */}
                 <div className="space-y-1.5">
                   <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
                     Next Actions
                   </div>
                   <div className="space-y-1.5">
-                    {(selectedItem.type === 'paper' || selectedItem.type === 'webpage') && (
+                    {(selectedItem.type === 'paper' || selectedItem.type === 'document' || selectedItem.type === 'webpage') && (
                       <>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          className="w-full justify-start"
+                          icon={<BookOpen className="h-3.5 w-3.5 text-teal-600" />}
+                          onClick={() => setDocumentReaderNodeId(selectedItem.id)}
+                        >
+                          Open Document Reader &amp; Q&amp;A
+                        </Button>
                         {selectedItem.metadata?.analysis ? (
                           <>
-                            {selectedItem.metadata?.facts_extracted ? (
-                              <Button
-                                variant="primary"
-                                size="xs"
-                                className="w-full justify-start"
-                                icon={<Layers className="h-3.5 w-3.5" />}
-                                onClick={() => setOrganizationDialogOpen(true)}
-                              >
-                                Explore Extracted Information
-                              </Button>
-                            ) : (
-                              <Button
-                                variant="primary"
-                                size="xs"
-                                className="w-full justify-start"
-                                icon={<Layers className="h-3.5 w-3.5" />}
-                                loading={extractingFacts}
-                                disabled={extractingFacts}
-                                onClick={async () => {
-                                  if (!activeWorkspaceId) return;
-                                  setExtractingFacts(true);
-                                  try {
-                                    const res = await apiClient.extractFacts<{ proposed_facts: any[] }>(activeWorkspaceId, selectedItem.id, false);
-                                    const facts = res.proposed_facts || [];
-                                    setFactPreview(facts);
-                                    const initSel: Record<string, boolean> = {};
-                                    facts.forEach((f) => { if (!f.already_exists) initSel[f.id] = true; });
-                                    setSelectedFactIds(initSel);
-                                  } finally {
-                                    setExtractingFacts(false);
-                                  }
-                                }}
-                              >
-                                {docCategory === 'research_paper' || docCategory === 'technical_report'
-                                  ? 'Extract Scientific Evidence to Canvas'
-                                  : 'Extract Key Facts to Canvas'}
-                              </Button>
-                            )}
+                            <Button
+                              variant="primary"
+                              size="xs"
+                              className="w-full justify-start"
+                              icon={<Layers className="h-3.5 w-3.5" />}
+                              loading={extractingFacts}
+                              disabled={extractingFacts}
+                              onClick={async () => {
+                                if (!activeWorkspaceId) return;
+                                setExtractingFacts(true);
+                                try {
+                                  const res = await apiClient.extractFacts<{ proposed_facts: any[] }>(activeWorkspaceId, selectedItem.id, false);
+                                  const facts = res.proposed_facts || [];
+                                  setFactPreview(facts);
+                                  const initSel: Record<string, boolean> = {};
+                                  facts.forEach((f) => { if (!f.already_exists) initSel[f.id] = true; });
+                                  setSelectedFactIds(initSel);
+                                } finally {
+                                  setExtractingFacts(false);
+                                }
+                              }}
+                            >
+                              {docCategory === 'research_paper' || docCategory === 'technical_report'
+                                ? 'Extract Scientific Evidence to Canvas'
+                                : 'Extract Key Facts to Canvas'}
+                            </Button>
                             {factPreview && (
                               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
                                 <div className="font-semibold text-slate-800">
@@ -467,22 +616,45 @@ export const ContextualInspector: React.FC = () => {
                                 {factPreview.length === 0 ? (
                                   <div className="text-slate-500">No additional distinct facts found.</div>
                                 ) : (
-                                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                                    {factPreview.map((f) => (
-                                      <label key={f.id} className="flex items-start gap-2 p-1.5 rounded bg-white border border-slate-100 cursor-pointer">
+                                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                                    {factPreview.map((f, fIdx) => (
+                                      <div key={f.id} className="flex items-start gap-2 p-2 rounded bg-white border border-slate-200">
                                         <input
                                           type="checkbox"
                                           disabled={f.already_exists}
                                           checked={Boolean(selectedFactIds[f.id])}
                                           onChange={(e) => setSelectedFactIds({ ...selectedFactIds, [f.id]: e.target.checked })}
-                                          className="mt-0.5"
+                                          className="mt-1"
                                         />
-                                        <div className="min-w-0">
-                                          <div className="font-medium text-slate-800">{f.title}</div>
-                                          <div className="text-slate-500 line-clamp-2">{f.content}</div>
-                                          {f.already_exists && <span className="text-[10px] text-teal-700 font-mono">Already on canvas</span>}
+                                        <div className="min-w-0 flex-1 space-y-1">
+                                          <input
+                                            type="text"
+                                            disabled={f.already_exists}
+                                            value={f.title}
+                                            onChange={(e) => {
+                                              const next = [...factPreview];
+                                              next[fIdx] = { ...f, title: e.target.value };
+                                              setFactPreview(next);
+                                            }}
+                                            className="w-full font-medium text-slate-800 border border-slate-200 rounded px-1.5 py-0.5 text-[11px]"
+                                          />
+                                          <textarea
+                                            rows={2}
+                                            disabled={f.already_exists}
+                                            value={f.content}
+                                            onChange={(e) => {
+                                              const next = [...factPreview];
+                                              next[fIdx] = { ...f, content: e.target.value };
+                                              setFactPreview(next);
+                                            }}
+                                            className="w-full text-slate-600 border border-slate-200 rounded px-1.5 py-0.5 text-[11px] resize-none"
+                                          />
+                                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                                            <span>{f.page_reference}</span>
+                                            {f.already_exists && <span className="text-teal-700">Already on canvas</span>}
+                                          </div>
                                         </div>
-                                      </label>
+                                      </div>
                                     ))}
                                   </div>
                                 )}
@@ -595,7 +767,29 @@ export const ContextualInspector: React.FC = () => {
                         >
                           Connect to existing research
                         </Button>
-                        {selectedItem.subtitle && (
+                        {(docCategory === 'research_paper' || docCategory === 'technical_report') && activeWorkspaceId && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="w-full justify-start"
+                            icon={<Cpu className="h-3.5 w-3.5 text-indigo-600" />}
+                            onClick={async () => {
+                              try {
+                                const res = await apiClient.proposeReproduction(activeWorkspaceId, {
+                                  paper_id: selectedItem.id,
+                                });
+                                setActiveExperimentRunId(res.run.id);
+                                setExperimentDialogOpen(true);
+                                triggerGraphRefresh();
+                              } catch (err) {
+                                console.error('Reproduction proposal failed:', err);
+                              }
+                            }}
+                          >
+                            Propose CPU Reproduction Plan
+                          </Button>
+                        )}
+                        {selectedItem.subtitle && /^https?:\/\//i.test(selectedItem.subtitle) && (
                           <Button
                             variant="outline"
                             size="xs"
@@ -603,7 +797,7 @@ export const ContextualInspector: React.FC = () => {
                             icon={<ExternalLink className="h-3.5 w-3.5 text-slate-500" />}
                             onClick={() => window.open(selectedItem.subtitle, '_blank', 'noopener,noreferrer')}
                           >
-                            Read original document
+                            Open External Source URL
                           </Button>
                         )}
                       </>
@@ -661,15 +855,41 @@ export const ContextualInspector: React.FC = () => {
                     )}
 
                     {selectedItem.type === 'failure' && (
-                      <Button
-                        variant="primary"
-                        size="xs"
-                        className="w-full justify-start"
-                        icon={<BrainCircuit className="h-3.5 w-3.5" />}
-                        onClick={() => openIntelligenceTab('memories')}
-                      >
-                        Suggest fix from Research Memory
-                      </Button>
+                      <div className="space-y-1.5">
+                        {selectedItem.metadata?.run_id && activeWorkspaceId && (
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            className="w-full justify-start"
+                            icon={<Cpu className="h-3.5 w-3.5" />}
+                            onClick={async () => {
+                              try {
+                                const res = await apiClient.recoverExperiment(
+                                  activeWorkspaceId,
+                                  String(selectedItem.metadata.run_id),
+                                  true
+                                );
+                                if (res.retry_run_id) setActiveExperimentRunId(res.retry_run_id);
+                                setExperimentDialogOpen(true);
+                                triggerGraphRefresh();
+                              } catch (err) {
+                                console.error('Recovery failed:', err);
+                              }
+                            }}
+                          >
+                            Create Fix &amp; Retry Experiment
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          className="w-full justify-start"
+                          icon={<BrainCircuit className="h-3.5 w-3.5" />}
+                          onClick={() => openIntelligenceTab('memories')}
+                        >
+                          Suggest fix from Research Memory
+                        </Button>
+                      </div>
                     )}
 
                     {selectedItem.status === 'proposed' && activeWorkspaceId && (
@@ -723,6 +943,90 @@ export const ContextualInspector: React.FC = () => {
                     Persisted in local SQLite (`canvas_nodes` &amp; `canvas_edges`). Paper-reported claims are kept distinct from locally measured CPU results.
                   </p>
                 </div>
+
+                {(selectedItem.type === 'paper' || selectedItem.type === 'webpage') && activeWorkspaceId && (
+                  <div className="p-3 rounded-xl border border-slate-200/90 bg-white space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800">Document Reader &amp; Q&amp;A</span>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={async () => {
+                          const res = await apiClient.readDocument<{ pages: Array<{ page: number; text: string }> }>(activeWorkspaceId, selectedItem.id);
+                          setDocPages(res.pages || []);
+                        }}
+                      >
+                        Load Pages
+                      </Button>
+                    </div>
+                    {docPages.length > 0 && (
+                      <div className="max-h-36 overflow-y-auto space-y-2 text-[11px] bg-slate-50 p-2 rounded-lg border border-slate-100">
+                        {docPages.map((p) => (
+                          <div key={p.page}>
+                            <div className="font-semibold text-teal-700">Page {p.page}</div>
+                            <p className="text-slate-600 whitespace-pre-wrap">{p.text.slice(0, 500)}{p.text.length > 500 ? '...' : ''}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={docQuestion}
+                        onChange={(e) => setDocQuestion(e.target.value)}
+                        placeholder="Ask a question grounded in this document..."
+                        className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] focus:border-teal-500 focus:outline-hidden"
+                      />
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        loading={askingDoc}
+                        disabled={!docQuestion.trim() || askingDoc}
+                        onClick={async () => {
+                          setAskingDoc(true);
+                          try {
+                            const ans = await apiClient.askDocument<any>(activeWorkspaceId, selectedItem.id, docQuestion.trim());
+                            setDocAnswer(ans);
+                          } finally {
+                            setAskingDoc(false);
+                          }
+                        }}
+                      >
+                        Ask
+                      </Button>
+                    </div>
+                    {docAnswer && (
+                      <div className={`p-2.5 rounded-lg border text-[11px] space-y-1.5 ${docAnswer.supported ? 'bg-teal-50/50 border-teal-200' : 'bg-amber-50 border-amber-200'}`}>
+                        <div className="text-slate-800">{docAnswer.answer}</div>
+                        {docAnswer.citations?.map((c, idx) => (
+                          <div key={idx} className="text-[10px] font-mono text-teal-700">
+                            [Page {c.page}] {c.excerpt.slice(0, 120)}...
+                          </div>
+                        ))}
+                        {docAnswer.supported && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={async () => {
+                              await apiClient.createNode(activeWorkspaceId, {
+                                node_type: 'note',
+                                title: `Q&A: ${docQuestion.slice(0, 45)}`,
+                                summary: docAnswer.answer,
+                                status: 'active',
+                                source: selectedItem.title,
+                                position_x: 340,
+                                position_y: 340,
+                              });
+                              triggerGraphRefresh();
+                            }}
+                          >
+                            Save answer as Note
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -756,6 +1060,7 @@ export const ContextualInspector: React.FC = () => {
                 <Button variant="primary" size="xs" icon={<Save className="h-3 w-3" />} loading={saving} onClick={handleSaveNotes}>
                   Save Notes &amp; Tags
                 </Button>
+                <NodeAnnotations nodeId={selectedItem.id} />
               </div>
             )}
 
@@ -810,6 +1115,7 @@ export const ContextualInspector: React.FC = () => {
               </div>
             )}
           </div>
+          )}
 
           {/* Footer Actions */}
           <div className="p-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between gap-2">
@@ -827,72 +1133,7 @@ export const ContextualInspector: React.FC = () => {
           </div>
         </>
       ) : (
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div className="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200/70 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-teal-900">
-              <Sparkles className="h-3.5 w-3.5 text-teal-600" />
-              <span>Research Copilot</span>
-            </div>
-            <p className="text-[11px] text-teal-800 leading-relaxed">
-              {workflow?.objective || 'Set a research objective to guide your workflow.'}
-            </p>
-          </div>
-
-          {workflow?.next_action && (
-            <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 space-y-2.5">
-              <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
-                Recommended Next Action
-              </div>
-              <div className="text-xs font-semibold text-slate-900">{workflow.next_action.label}</div>
-              <p className="text-[11px] text-slate-500 leading-relaxed">{workflow.next_action.reason}</p>
-              <Button
-                variant="primary"
-                size="xs"
-                className="w-full"
-                onClick={async () => {
-                  const k = workflow.next_action.key;
-                  if (k === 'import_document') useWorkspaceStore.getState().setPaperIngestDialogOpen(true);
-                  else if (k === 'analyze_document' && workflow.next_action.target_id && activeWorkspaceId) {
-                    await apiClient.analyzeDocumentNode(activeWorkspaceId, workflow.next_action.target_id);
-                    triggerGraphRefresh();
-                    apiClient.getWorkflow(activeWorkspaceId).then(setWorkflow).catch(() => {});
-                  } else if (k === 'review_and_run' || k === 'design_experiment') {
-                    if (workflow.next_action.target_id) setActiveExperimentRunId(workflow.next_action.target_id);
-                    setExperimentDialogOpen(true);
-                  } else if (k === 'understand_results' && workflow.next_action.target_id) {
-                    openPassport(workflow.next_action.target_id);
-                  } else if (k === 'investigate_failure') {
-                    openIntelligenceTab('memories');
-                  }
-                }}
-              >
-                {workflow.next_action.label}
-              </Button>
-            </div>
-          )}
-
-          {workflow?.accomplished?.length > 0 && (
-            <div className="space-y-1.5 text-xs">
-              <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Accomplished</div>
-              <ul className="space-y-1 text-[11px] text-slate-600 list-disc pl-4">
-                {workflow.accomplished.map((item: string, idx: number) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {workflow?.missing?.length > 0 && (
-            <div className="space-y-1.5 text-xs">
-              <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Missing</div>
-              <ul className="space-y-1 text-[11px] text-slate-500 list-disc pl-4">
-                {workflow.missing.map((item: string, idx: number) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
+        <ResearchCopilotPanel />
       )}
     </aside>
   );

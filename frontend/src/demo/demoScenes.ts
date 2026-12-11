@@ -7,6 +7,8 @@ export interface DemoScene {
   explanation: string;
   whyItMatters: string;
   targetSelector: string;
+  verifySelector?: string;
+  typingPrompt?: string;
   actionType:
     | 'create_workspace'
     | 'import_paper'
@@ -29,6 +31,8 @@ export const DEMO_SCENES: DemoScene[] = [
     explanation: 'Creating an isolated workspace "Intelligent Energy Demand Forecasting" with a clear scientific objective.',
     whyItMatters: 'ResearchOS organizes papers, hypotheses, and experiments around an explicit research objective.',
     targetSelector: '[data-demo-id="new-workspace-btn"]',
+    typingPrompt: 'Improving Electricity Demand Forecasting Using Machine Learning',
+    verifySelector: '[data-demo-id="import-paper-btn"]',
     actionType: 'create_workspace',
   },
   {
@@ -77,6 +81,7 @@ export const DEMO_SCENES: DemoScene[] = [
     explanation: 'Adding a testable hypothesis: GBDT with weather & lag features will reduce forecasting MAE vs Ridge.',
     whyItMatters: 'Hypotheses explicitly bridge literature evidence to controlled experiments.',
     targetSelector: '[data-demo-id="add-node-btn"]',
+    typingPrompt: 'HistGradientBoosting with weather & lag features lowers MAE vs Ridge',
     actionType: 'create_hypothesis',
   },
   {
@@ -85,6 +90,7 @@ export const DEMO_SCENES: DemoScene[] = [
     explanation: 'Proposing, approving, and executing a real local CPU time-series forecasting benchmark.',
     whyItMatters: 'Human approval is enforced before any experiment runs on local CPU.',
     targetSelector: '[data-demo-id="sidebar-experiments-btn"]',
+    typingPrompt: 'Baseline: Ridge | Enhanced: HistGradientBoosting | Split: 80/20',
     actionType: 'run_experiment',
   },
   {

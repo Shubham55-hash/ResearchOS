@@ -8,7 +8,16 @@ from app.database import get_db
 from app.api.canvas import verify_workspace
 from app.models.agent import ResearchAgent, AgentEvaluation
 from app.models.agent_task import AgentTask
-from app.services.agents.registry import initialize, evaluations, evaluate, score, TOOLS, WEIGHTS
+from app.services.agents.registry import (
+    initialize,
+    evaluations,
+    evaluate,
+    score,
+    propose_dynamic_evolution,
+    log_activity,
+    TOOLS,
+    WEIGHTS,
+)
 
 router = APIRouter(prefix='/workspaces/{workspace_id}/team', tags=['Agent team'])
 
@@ -28,10 +37,26 @@ def team(workspace_id: str, db: Session = Depends(get_db)):
     for agent in initialize(workspace_id, db):
         history, performance = evaluations(agent, db)
         tasks = db.query(AgentTask).filter_by(workspace_id=workspace_id, agent_name=agent.name).order_by(AgentTask.created_at.desc()).limit(50).all()
-        result.append({'id': agent.id, 'name': agent.name, 'state': agent.state, 'configuration': agent.configuration,
-            'versions': agent.versions, 'events': agent.events, 'score': performance, 'weights': WEIGHTS,
+        measured_keys = set()
+        for ev in history:
+            for k, v in (ev.components or {}).items():
+                if v is not None:
+                    measured_keys.add(k)
+        unavailable_metrics = sorted(set(WEIGHTS.keys()) - measured_keys)
+        result.append({
+            'id': agent.id,
+            'name': agent.name,
+            'state': agent.state,
+            'configuration': agent.configuration,
+            'versions': agent.versions,
+            'events': agent.events,
+            'score': performance,
+            'weights': WEIGHTS,
+            'available_metrics': sorted(measured_keys),
+            'unavailable_metrics': unavailable_metrics,
             'evaluations': [{'id': e.id, 'task_id': e.task_id, 'components': e.components, 'feedback': e.feedback, 'score': score(e.components), 'created_at': e.created_at} for e in history],
-            'tasks': [{'id': t.id, 'description': t.task_description, 'status': t.status, 'selection_reason': (t.task_input or {}).get('selection_reason')} for t in tasks]})
+            'tasks': [{'id': t.id, 'description': t.task_description, 'status': t.status, 'selection_reason': (t.task_input or {}).get('selection_reason')} for t in tasks],
+        })
     return result
 
 
@@ -90,8 +115,67 @@ def action(workspace_id: str, agent_id: str, payload: AgentAction, db: Session =
     agent.events = [*agent.events, {'action': payload.action, 'previous_configuration': previous,
         'new_configuration': agent.configuration, 'approval_status': 'pending' if payload.action == 'propose_rollback' else 'researcher_decision',
         'at': datetime.now(timezone.utc).isoformat()}]
+    log_activity(
+        workspace_id=workspace_id,
+        actor='Researcher',
+        event_type=f'agent_{payload.action}',
+        summary=f'{payload.action.replace("_", " ").title()} applied to {agent.name} (state: {agent.state})',
+        db=db,
+        status=agent.state,
+        details={'agent_id': agent.id},
+    )
     db.commit()
     return {'id': agent.id, 'state': agent.state}
+
+
+class AgentEditPayload(BaseModel):
+    role: str | None = Field(default=None, max_length=100)
+    instructions: str | None = Field(default=None, max_length=10000)
+    capabilities: list[str] | None = None
+    allowed_tools: list[str] | None = None
+
+
+@router.put('/{agent_id}/edit')
+def edit_agent_configuration(workspace_id: str, agent_id: str, payload: AgentEditPayload, db: Session = Depends(get_db)):
+    """Feature 22: Edit a specialist's role, instructions, capabilities, or tools."""
+    agent = get_agent(workspace_id, agent_id, db)
+    if payload.allowed_tools is not None and not set(payload.allowed_tools) <= TOOLS:
+        raise HTTPException(422, 'Unsupported tool in allowed_tools')
+    cfg = dict(agent.configuration or {})
+    if payload.role is not None and payload.role.strip():
+        cfg['role'] = payload.role.strip()
+    if payload.instructions is not None and len(payload.instructions.strip()) >= 10:
+        cfg['system_instructions'] = payload.instructions.strip()
+        cfg['description'] = payload.instructions.strip()
+    if payload.capabilities is not None and len(payload.capabilities) > 0:
+        cfg['capabilities'] = payload.capabilities
+        cfg['supported_task_types'] = payload.capabilities
+    if payload.allowed_tools is not None:
+        cfg['allowed_tools'] = payload.allowed_tools
+
+    if agent.state in {'idle', 'active', 'paused'}:
+        cfg['version'] = len(agent.versions) + 1
+        agent.versions = [*agent.versions, cfg]
+    agent.configuration = cfg
+    agent.events = [*agent.events, {'action': 'edited', 'at': datetime.now(timezone.utc).isoformat(), 'version': cfg.get('version')}]
+    log_activity(
+        workspace_id=workspace_id,
+        actor='Researcher',
+        event_type='agent_edited',
+        summary=f'Updated configuration for {agent.name} (v{cfg.get("version", 1)})',
+        db=db,
+        status=agent.state,
+        details={'agent_id': agent.id},
+    )
+    db.commit()
+    return {'id': agent.id, 'state': agent.state, 'configuration': agent.configuration}
+
+
+@router.post('/evolve/propose')
+def evolve_team(workspace_id: str, db: Session = Depends(get_db)):
+    """Feature 22: Analyze workspace needs & agent outcomes to propose dynamic specialist evolution."""
+    verify_workspace(workspace_id, db)
+    return propose_dynamic_evolution(workspace_id, db)
 
 
 class Feedback(BaseModel):

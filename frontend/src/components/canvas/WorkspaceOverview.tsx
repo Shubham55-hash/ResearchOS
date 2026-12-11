@@ -25,6 +25,7 @@ export function WorkspaceOverview({ workspace, nodes, edges, onSaveQuestion }: W
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [runs, setRuns] = useState<ExperimentRunResponse[] | null>(null);
+  const [workflow, setWorkflow] = useState<any>(null);
   const [runError, setRunError] = useState(false);
   const [showLinkedPapers, setShowLinkedPapers] = useState(false);
   const evidenceHeading = useRef<HTMLHeadingElement>(null);
@@ -39,6 +40,10 @@ export function WorkspaceOverview({ workspace, nodes, edges, onSaveQuestion }: W
         }
       },
       () => { if (current) setRunError(true); },
+    );
+    apiClient.getWorkflow<any>(workspace.id).then(
+      (wf) => { if (current) setWorkflow(wf); },
+      () => {},
     );
     return () => { current = false; };
   }, [workspace.id, graphRefreshTrigger]);
@@ -115,8 +120,24 @@ export function WorkspaceOverview({ workspace, nodes, edges, onSaveQuestion }: W
         <div className="mb-6 max-w-2xl">
           <h2 className="text-2xl font-semibold tracking-tight text-slate-950 sm:text-3xl">Plan your research and track the evidence</h2>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">
-            Keep your research question, papers, and findings together so you can see how you reached a conclusion.
+            {workspace.description || 'Keep your research question, papers, and findings together so you can see how you reached a conclusion.'}
           </p>
+        </div>
+
+        {/* Real Persisted Workspace Metrics Strip */}
+        <div className="mb-6 grid grid-cols-2 sm:grid-cols-5 gap-3">
+          {[
+            { label: 'Research sources', value: workflow?.counts?.sources ?? papers.length },
+            { label: 'Evidence items', value: workflow?.counts?.evidence ?? nodes.filter((n) => n.node_type === 'evidence').length },
+            { label: 'Hypotheses', value: workflow?.counts?.hypotheses ?? nodes.filter((n) => n.node_type === 'hypothesis').length },
+            { label: 'Completed experiments', value: workflow?.counts?.completed_experiments ?? (runs?.filter((r) => r.status === 'completed').length ?? 0) },
+            { label: 'Pending approvals', value: workflow?.counts?.pending_approvals ?? 0 },
+          ].map((stat) => (
+            <div key={stat.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="text-xl font-bold text-slate-900 font-mono">{stat.value}</div>
+              <div className="text-[11px] font-medium text-slate-500 mt-0.5">{stat.label}</div>
+            </div>
+          ))}
         </div>
 
         <section aria-label="Recommended next step" className="mb-7 flex flex-col gap-4 rounded-2xl bg-[#123c39] p-5 text-white sm:p-7 md:flex-row md:items-center md:justify-between">

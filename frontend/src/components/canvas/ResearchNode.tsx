@@ -13,10 +13,17 @@ import {
   Trash2, 
   Edit3, 
   Check,
-  ShieldCheck
+  ShieldCheck,
+  Globe,
+  BookOpen,
+  Quote,
+  AlertTriangle,
+  Wrench,
+  Bot
 } from 'lucide-react';
 import { ResearchNodeType } from '../../types/api';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { apiClient } from '../../api/client';
 import { nodeRunId, nodeSource, nodeStatusLabel } from './nodeDisplay';
 
 export interface ResearchNodeData {
@@ -37,9 +44,62 @@ const TYPE_CONFIG: Record<
   string,
   { label: string; icon: React.ReactNode; color: string; bg: string; border: string; badgeBg: string }
 > = {
-  ...Object.fromEntries(['webpage', 'notebook', 'evidence', 'failure', 'fix', 'agent_finding'].map(type => [type, {
-    label: type.replace('_', ' '), icon: <FileText className="h-3.5 w-3.5" />, color: 'text-slate-700', bg: 'bg-slate-50', border: 'border-slate-200', badgeBg: 'bg-slate-100 text-slate-700',
-  }])),
+  document: {
+    label: 'Document',
+    icon: <FileText className="h-3.5 w-3.5 text-slate-700" />,
+    color: 'text-slate-700',
+    bg: 'bg-slate-100',
+    border: 'border-slate-200',
+    badgeBg: 'bg-slate-100 text-slate-700',
+  },
+  webpage: {
+    label: 'Webpage',
+    icon: <Globe className="h-3.5 w-3.5 text-sky-700" />,
+    color: 'text-sky-700',
+    bg: 'bg-sky-50/70',
+    border: 'border-sky-200',
+    badgeBg: 'bg-sky-100/70 text-sky-800',
+  },
+  notebook: {
+    label: 'Notebook',
+    icon: <BookOpen className="h-3.5 w-3.5 text-indigo-700" />,
+    color: 'text-indigo-700',
+    bg: 'bg-indigo-50/70',
+    border: 'border-indigo-200',
+    badgeBg: 'bg-indigo-100/70 text-indigo-800',
+  },
+  evidence: {
+    label: 'Evidence',
+    icon: <Quote className="h-3.5 w-3.5 text-teal-700" />,
+    color: 'text-teal-700',
+    bg: 'bg-teal-50/70',
+    border: 'border-teal-200',
+    badgeBg: 'bg-teal-100/70 text-teal-800',
+  },
+  failure: {
+    label: 'Failure',
+    icon: <AlertTriangle className="h-3.5 w-3.5 text-rose-700" />,
+    color: 'text-rose-700',
+    bg: 'bg-rose-50/70',
+    border: 'border-rose-200',
+    badgeBg: 'bg-rose-100/80 text-rose-800',
+  },
+  fix: {
+    label: 'Fix',
+    icon: <Wrench className="h-3.5 w-3.5 text-emerald-700" />,
+    color: 'text-emerald-700',
+    bg: 'bg-emerald-50/70',
+    border: 'border-emerald-200',
+    badgeBg: 'bg-emerald-100/80 text-emerald-800',
+  },
+  agent_finding: {
+    label: 'Agent Finding',
+    icon: <Bot className="h-3.5 w-3.5 text-teal-700" />,
+    color: 'text-teal-700',
+    bg: 'bg-teal-50/60',
+    border: 'border-teal-200',
+    badgeBg: 'bg-teal-100/70 text-teal-800',
+  },
   paper: {
     label: 'Paper',
     icon: <FileText className="h-3.5 w-3.5 text-teal-700" />,
@@ -115,13 +175,23 @@ const TYPE_CONFIG: Record<
 };
 
 export const ResearchNode: React.FC<any> = memo(({ id, data, selected }) => {
-  const { openPassport, setActiveExperimentRunId, setExperimentDialogOpen, setPaperIngestDialogOpen, openIntelligenceTab } = useWorkspaceStore();
+  const {
+    activeWorkspaceId,
+    openPassport,
+    setActiveExperimentRunId,
+    setExperimentDialogOpen,
+    setDocumentReaderNodeId,
+    openIntelligenceTab,
+    triggerGraphRefresh,
+    setSelectedItem,
+  } = useWorkspaceStore();
   const nodeType = (data.node_type || 'note') as ResearchNodeType;
   const config = TYPE_CONFIG[nodeType] || TYPE_CONFIG.note;
 
   const [isEditing, setIsEditing] = useState(false);
   const [title, setTitle] = useState(data.title || '');
   const [summary, setSummary] = useState(data.summary || '');
+  const [analyzingNode, setAnalyzingNode] = useState(false);
 
   const isTopic = nodeType === 'topic';
   const canEdit = !data.readOnly && Boolean(data.onEdit);
@@ -302,18 +372,51 @@ export const ResearchNode: React.FC<any> = memo(({ id, data, selected }) => {
                 <Check className="h-2.5 w-2.5" /> Approve
               </button>
             )}
-            {nodeType === 'paper' && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPaperIngestDialogOpen(true);
-                }}
-                className="flex items-center gap-1 text-[10px] text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200/90 rounded px-1.5 py-0.5 font-sans font-medium transition-colors"
-                title="Analyze paper & extract evidence"
-              >
-                <FileText className="h-2.5 w-2.5 text-teal-600" />
-                <span>Analyze</span>
-              </button>
+            {(nodeType === 'paper' || nodeType === 'document' || nodeType === 'webpage') && (
+              <>
+                <button
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    if (!activeWorkspaceId || analyzingNode) return;
+                    setAnalyzingNode(true);
+                    try {
+                      const res = await apiClient.analyzeDocumentNode<{ node: any }>(activeWorkspaceId, id);
+                      triggerGraphRefresh();
+                      if (res?.node) {
+                        setSelectedItem({
+                          id: res.node.id,
+                          type: res.node.node_type,
+                          title: res.node.title,
+                          subtitle: res.node.source,
+                          status: res.node.status,
+                          metadata: res.node.node_metadata || {},
+                          tags: res.node.node_metadata?.tags || [],
+                          description: res.node.summary,
+                        });
+                      }
+                    } finally {
+                      setAnalyzingNode(false);
+                    }
+                  }}
+                  disabled={analyzingNode}
+                  className="flex items-center gap-1 text-[10px] text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200/90 rounded px-1.5 py-0.5 font-sans font-medium transition-colors"
+                  title="Analyze document & extract findings"
+                >
+                  <FileText className="h-2.5 w-2.5 text-teal-600" />
+                  <span>{analyzingNode ? '...' : 'Analyze'}</span>
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDocumentReaderNodeId(id);
+                  }}
+                  className="flex items-center gap-1 text-[10px] text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 font-sans font-medium transition-colors"
+                  title="Open Document Reader & Q&A"
+                >
+                  <BookOpen className="h-2.5 w-2.5 text-slate-600" />
+                  <span>Read</span>
+                </button>
+              </>
             )}
             {nodeType === 'hypothesis' && (
               <button
@@ -374,18 +477,51 @@ export const ResearchNode: React.FC<any> = memo(({ id, data, selected }) => {
                 </button>
               )
             )}
-            {nodeType === 'paper' && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPaperIngestDialogOpen(true);
-                }}
-                className="flex items-center gap-1 text-[10px] text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200/90 rounded px-1.5 py-0.5 font-sans font-medium transition-colors"
-                title="Analyze paper & extract evidence"
-              >
-                <FileText className="h-2.5 w-2.5 text-teal-600" />
-                <span>Analyze</span>
-              </button>
+            {(nodeType === 'paper' || nodeType === 'document' || nodeType === 'webpage') && (
+              <>
+                <button
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    if (!activeWorkspaceId || analyzingNode) return;
+                    setAnalyzingNode(true);
+                    try {
+                      const res = await apiClient.analyzeDocumentNode<{ node: any }>(activeWorkspaceId, id);
+                      triggerGraphRefresh();
+                      if (res?.node) {
+                        setSelectedItem({
+                          id: res.node.id,
+                          type: res.node.node_type,
+                          title: res.node.title,
+                          subtitle: res.node.source,
+                          status: res.node.status,
+                          metadata: res.node.node_metadata || {},
+                          tags: res.node.node_metadata?.tags || [],
+                          description: res.node.summary,
+                        });
+                      }
+                    } finally {
+                      setAnalyzingNode(false);
+                    }
+                  }}
+                  disabled={analyzingNode}
+                  className="flex items-center gap-1 text-[10px] text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200/90 rounded px-1.5 py-0.5 font-sans font-medium transition-colors"
+                  title="Analyze document & extract findings"
+                >
+                  <FileText className="h-2.5 w-2.5 text-teal-600" />
+                  <span>{analyzingNode ? '...' : 'Analyze'}</span>
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDocumentReaderNodeId(id);
+                  }}
+                  className="flex items-center gap-1 text-[10px] text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 font-sans font-medium transition-colors"
+                  title="Open Document Reader & Q&A"
+                >
+                  <BookOpen className="h-2.5 w-2.5 text-slate-600" />
+                  <span>Read</span>
+                </button>
+              </>
             )}
             {nodeType === 'hypothesis' && (
               <button

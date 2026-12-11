@@ -36,6 +36,10 @@ def test_experiment_proposal_approval_and_execution_lifecycle():
     ws_res = client.post("/api/v1/workspaces", json={"name": "Experiment Execution Suite"})
     assert ws_res.status_code == 201
     ws_id = ws_res.json()["id"]
+    from app.database import SessionLocal
+    from app.services.dataset_service import DatasetService
+    with SessionLocal() as db:
+        DatasetService.register_dataset_from_path(workspace_id=ws_id, name='Test demand', file_path=os.path.abspath(TEST_DATASET_PATH), db=db)
 
     # 2. Propose experiment
     propose_payload = {

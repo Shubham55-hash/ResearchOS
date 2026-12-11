@@ -11,7 +11,8 @@ import {
   Layers,
   ShieldCheck,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Smartphone
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 
@@ -115,6 +116,12 @@ export const LeftSidebar: React.FC = () => {
       label: 'Trust Score',
       icon: <ShieldCheck className="h-4 w-4 shrink-0" />,
       onClick: () => setTrustScoreDialogOpen(true),
+    },
+    {
+      id: 'mobile',
+      label: 'Mobile Monitor',
+      icon: <Smartphone className="h-4 w-4 shrink-0" />,
+      onClick: () => { window.location.href = '/mobile'; },
     },
   ];
 

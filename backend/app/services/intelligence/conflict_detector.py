@@ -41,6 +41,12 @@ class ConflictDetectorService:
         for pos, neg in ConflictDetectorService.OPPOSING_TERMS:
             if (pos in a_low and neg in b_low) or (neg in a_low and pos in b_low):
                 return (pos, neg)
+        # Check explicit negation polarity differences (e.g. "does improve" vs "does not improve")
+        neg_markers = ("does not ", "did not ", "no improvement", "fails to ", "cannot ")
+        a_neg = any(m in a_low for m in neg_markers)
+        b_neg = any(m in b_low for m in neg_markers)
+        if a_neg != b_neg:
+            return ("asserts effect", "negates effect")
         return None
 
     @classmethod
@@ -156,15 +162,9 @@ class ConflictDetectorService:
                             f"under matching datasets ({c1['paper_dataset']}) and baseline methodology."
                         )
 
-                elif len(common_topics) >= 3 and c1["paper_dataset"].lower() != c2["paper_dataset"].lower():
-                    # Substantial subject overlap but differing datasets
-                    is_potential_conflict = True
-                    severity = "conditional_discrepancy"
-                    condition_comparison["differing_conditions"] = f"Tested on different datasets/benchmarks ({c1['paper_dataset']} vs {c2['paper_dataset']})."
-                    conflict_reason = (
-                        f"Both claims analyze {', '.join(list(common_topics)[:3])}, but report differing behavioral properties "
-                        f"across distinct data environments ({c1['paper_dataset']} vs {c2['paper_dataset']})."
-                    )
+                # Avoid comparing claims from the exact same paper/node
+                if c1["paper_id"] == c2["paper_id"]:
+                    continue
 
                 if is_potential_conflict:
                     conflict_id = f"conf-{uuid.uuid4().hex[:10]}"

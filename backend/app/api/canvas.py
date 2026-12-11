@@ -8,6 +8,7 @@ from app.database import get_db
 from app.models.workspace import Workspace
 from app.models.canvas import CanvasNode, CanvasEdge
 from app.models.experiment import ExperimentRun
+from app.models.paper import Paper
 from app.schemas.canvas import (
     NodeCreate,
     NodeUpdate,
@@ -65,6 +66,13 @@ def get_graph_state(workspace_id: str, db: Session = Depends(get_db)):
     )
 
 
+ALLOWED_NODE_TYPES = {
+    "paper", "document", "webpage", "dataset", "code", "notebook",
+    "question", "evidence", "hypothesis", "experiment", "result",
+    "failure", "fix", "note", "topic", "agent_finding",
+}
+
+
 @router.post("/nodes", response_model=NodeResponse, status_code=status.HTTP_201_CREATED)
 def create_node(workspace_id: str, payload: NodeCreate, db: Session = Depends(get_db)):
     """Create a new research canvas node."""
@@ -72,6 +80,8 @@ def create_node(workspace_id: str, payload: NodeCreate, db: Session = Depends(ge
     node_id = payload.id or f"node-{payload.node_type}-{uuid.uuid4().hex[:8]}"
     if not payload.title.strip():
         raise HTTPException(422, "Title is required")
+    if payload.node_type not in ALLOWED_NODE_TYPES:
+        raise HTTPException(422, f"Unsupported node type '{payload.node_type}'")
     if db.get(CanvasNode, node_id):
         raise HTTPException(409, "Item ID already exists")
 
@@ -112,6 +122,14 @@ def update_node(workspace_id: str, node_id: str, payload: NodeUpdate, db: Sessio
     update_data = payload.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(node, field, value)
+
+    if "node_metadata" in update_data and isinstance(node.node_metadata, dict):
+        doc_cat = node.node_metadata.get("document_category")
+        paper_id = node.node_metadata.get("paper_id")
+        if doc_cat and paper_id:
+            paper = db.query(Paper).filter(Paper.id == paper_id, Paper.workspace_id == workspace_id).first()
+            if paper:
+                paper.document_classification = str(doc_cat)
 
     node.updated_at = datetime.now(timezone.utc)
     db.commit()
@@ -170,6 +188,9 @@ def create_edge(workspace_id: str, payload: EdgeCreate, db: Session = Depends(ge
     edge_id = payload.id or f"edge-{uuid.uuid4().hex[:8]}"
 
     # Check that source and target exist
+    if payload.source == payload.target:
+        raise HTTPException(status_code=422, detail="Self-loop relationships are not allowed")
+
     source_node = db.query(CanvasNode).filter(
         CanvasNode.workspace_id == workspace_id,
         CanvasNode.id == payload.source
@@ -181,6 +202,15 @@ def create_edge(workspace_id: str, payload: EdgeCreate, db: Session = Depends(ge
     if not source_node or not target_node:
         raise HTTPException(status_code=400, detail="Source or Target node does not exist in workspace")
 
+    existing_edge = db.query(CanvasEdge).filter(
+        CanvasEdge.workspace_id == workspace_id,
+        CanvasEdge.source == payload.source,
+        CanvasEdge.target == payload.target,
+        CanvasEdge.label == payload.label,
+    ).first()
+    if existing_edge:
+        raise HTTPException(status_code=409, detail="An identical relationship already exists between these nodes")
+
     edge = CanvasEdge(
         id=edge_id,
         workspace_id=ws.id,
@@ -190,6 +220,9 @@ def create_edge(workspace_id: str, payload: EdgeCreate, db: Session = Depends(ge
         target_handle=payload.target_handle,
         label=payload.label,
         edge_type=payload.edge_type,
+        rationale=payload.rationale,
+        supporting_evidence=payload.supporting_evidence,
+        approval_status=payload.approval_status,
     )
     ws.updated_at = datetime.now(timezone.utc)
     db.add(edge)

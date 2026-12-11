@@ -14,6 +14,7 @@ import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import { apiClient } from '../../api/client';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { CanvasEdgeResponse, CanvasNodeResponse } from '../../types/api';
 
 interface OrgSuggestion {
   id: string;
@@ -25,6 +26,7 @@ interface OrgSuggestion {
     keywords?: string[];
     node_ids?: string[];
     confidence?: number;
+    similarity?: number;
     source?: string;
     target?: string;
     relationship?: string;
@@ -42,19 +44,32 @@ export const OrganizationDialog: React.FC = () => {
   } = useWorkspaceStore();
 
   const [suggestions, setSuggestions] = useState<OrgSuggestion[]>([]);
+  const [graphNodes, setGraphNodes] = useState<CanvasNodeResponse[]>([]);
+  const [graphEdges, setGraphEdges] = useState<CanvasEdgeResponse[]>([]);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'all' | 'topic' | 'relationship'>('all');
+  const [tab, setTab] = useState<'all' | 'topic' | 'relationship' | 'manage'>('all');
+  const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
+  const [topicTitle, setTopicTitle] = useState('');
+  const [topicMembers, setTopicMembers] = useState<string[]>([]);
+  const [topicCollapsed, setTopicCollapsed] = useState(false);
+  const [mergeSourceId, setMergeSourceId] = useState('');
+  const [savingTopic, setSavingTopic] = useState(false);
 
   const loadSuggestions = useCallback(async () => {
     if (!activeWorkspaceId) return;
     setLoading(true);
     setError(null);
     try {
-      const data = await apiClient.organization<OrgSuggestion[]>(activeWorkspaceId, '/suggestions', undefined, 'GET');
+      const [data, graph] = await Promise.all([
+        apiClient.organization<OrgSuggestion[]>(activeWorkspaceId, '/suggestions', undefined, 'GET'),
+        apiClient.getGraph(activeWorkspaceId),
+      ]);
       setSuggestions(Array.isArray(data) ? data : []);
+      setGraphNodes(graph.nodes || []);
+      setGraphEdges(graph.edges || []);
     } catch (err: any) {
       setError(err?.message || 'Failed to load organization suggestions.');
     } finally {
@@ -109,19 +124,76 @@ export const OrganizationDialog: React.FC = () => {
   };
 
   const filtered = suggestions.filter((s) => tab === 'all' || s.kind === tab);
+  const topicNodes = graphNodes.filter((n) => n.node_type === 'topic' && n.status !== 'merged');
+  const memberCandidates = graphNodes.filter((n) => n.node_type !== 'topic');
+
+  const startEditTopic = (topic: CanvasNodeResponse) => {
+    const contained = graphEdges
+      .filter((e) => e.source === topic.id && e.label === 'contains')
+      .map((e) => e.target);
+    const metaIds = Array.isArray(topic.node_metadata?.node_ids) ? topic.node_metadata.node_ids : [];
+    setEditingTopicId(topic.id);
+    setTopicTitle(topic.title);
+    setTopicMembers(Array.from(new Set([...contained, ...metaIds])));
+    setTopicCollapsed(Boolean(topic.node_metadata?.collapsed));
+    setMergeSourceId('');
+  };
+
+  const handleSaveTopic = async (topicId: string) => {
+    if (!activeWorkspaceId || !topicTitle.trim()) return;
+    setSavingTopic(true);
+    setError(null);
+    try {
+      await apiClient.organization(
+        activeWorkspaceId,
+        `/topics/${topicId}`,
+        { title: topicTitle.trim(), node_ids: topicMembers, collapsed: topicCollapsed },
+        'PUT'
+      );
+      setEditingTopicId(null);
+      await loadSuggestions();
+      triggerGraphRefresh();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update topic.');
+    } finally {
+      setSavingTopic(false);
+    }
+  };
+
+  const handleMergeTopic = async (targetTopicId: string) => {
+    if (!activeWorkspaceId || !mergeSourceId || mergeSourceId === targetTopicId) return;
+    setSavingTopic(true);
+    setError(null);
+    try {
+      await apiClient.organization(
+        activeWorkspaceId,
+        `/topics/${targetTopicId}/merge`,
+        { source_id: mergeSourceId },
+        'POST'
+      );
+      setMergeSourceId('');
+      setEditingTopicId(null);
+      await loadSuggestions();
+      triggerGraphRefresh();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to merge topics.');
+    } finally {
+      setSavingTopic(false);
+    }
+  };
 
   return (
     <Dialog
       isOpen={isOrganizationDialogOpen}
       onClose={() => setOrganizationDialogOpen(false)}
       title="Automatic Research Organization"
-      description="Lightweight TF-IDF topic clustering and suggested relationships — proposals require researcher approval"
+      description="TF-IDF topic clustering and semantic relationships — proposals require researcher approval"
       maxWidth="2xl"
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-          <div className="flex items-center gap-1.5">
-            {(['all', 'topic', 'relationship'] as const).map((t) => (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['all', 'topic', 'relationship', 'manage'] as const).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -131,7 +203,11 @@ export const OrganizationDialog: React.FC = () => {
                     : 'text-slate-600 hover:bg-slate-100 border border-transparent'
                 }`}
               >
-                {t === 'all' ? `All (${suggestions.length})` : `${t}s`}
+                {t === 'all'
+                  ? `All (${suggestions.length})`
+                  : t === 'manage'
+                  ? `Manage Topics (${topicNodes.length})`
+                  : `${t}s`}
               </button>
             ))}
           </div>
@@ -158,6 +234,108 @@ export const OrganizationDialog: React.FC = () => {
           <div className="py-10 text-center text-xs text-slate-500">
             <RefreshCw className="h-5 w-5 animate-spin text-teal-600 mx-auto mb-2" />
             Loading organization suggestions...
+          </div>
+        ) : tab === 'manage' ? (
+          <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+            {topicNodes.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500 bg-slate-50/70 rounded-xl border border-slate-200/80">
+                No topic clusters on the canvas yet. Accept a topic suggestion or add a Topic node.
+              </div>
+            ) : (
+              topicNodes.map((topic) => {
+                const isEditing = editingTopicId === topic.id;
+                const otherTopics = topicNodes.filter((t) => t.id !== topic.id);
+                const memberCount = graphEdges.filter((e) => e.source === topic.id && e.label === 'contains').length;
+                return (
+                  <div key={topic.id} className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-900">{topic.title}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {memberCount} member item(s) &middot; {topic.node_metadata?.collapsed ? 'Collapsed' : 'Expanded'}
+                        </div>
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => (isEditing ? setEditingTopicId(null) : startEditTopic(topic))}
+                      >
+                        {isEditing ? 'Close' : 'Edit / Merge'}
+                      </Button>
+                    </div>
+
+                    {isEditing && (
+                      <div className="pt-2 border-t border-slate-100 space-y-3">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">Topic Title</label>
+                          <input
+                            type="text"
+                            value={topicTitle}
+                            onChange={(e) => setTopicTitle(e.target.value)}
+                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={topicCollapsed}
+                            onChange={(e) => setTopicCollapsed(e.target.checked)}
+                          />
+                          <span>Collapse member nodes on canvas</span>
+                        </label>
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase mb-1">Member Items</div>
+                          <div className="max-h-32 overflow-y-auto space-y-1 border border-slate-200 rounded-lg p-2 bg-slate-50/50">
+                            {memberCandidates.map((cand) => (
+                              <label key={cand.id} className="flex items-center gap-2 text-[11px] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={topicMembers.includes(cand.id)}
+                                  onChange={(e) => {
+                                    setTopicMembers((prev) =>
+                                      e.target.checked ? [...prev, cand.id] : prev.filter((id) => id !== cand.id)
+                                    );
+                                  }}
+                                />
+                                <span className="truncate">{cand.title}</span>
+                                <span className="text-[10px] text-slate-400 font-mono">({cand.node_type})</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Button variant="primary" size="xs" loading={savingTopic} onClick={() => handleSaveTopic(topic.id)}>
+                            Save Topic Changes
+                          </Button>
+                          {otherTopics.length > 0 && (
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={mergeSourceId}
+                                onChange={(e) => setMergeSourceId(e.target.value)}
+                                className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] bg-white"
+                              >
+                                <option value="">Merge another topic into this...</option>
+                                {otherTopics.map((ot) => (
+                                  <option key={ot.id} value={ot.id}>{ot.title}</option>
+                                ))}
+                              </select>
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={!mergeSourceId || savingTopic}
+                                onClick={() => handleMergeTopic(topic.id)}
+                              >
+                                Merge
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
           </div>
         ) : filtered.length === 0 ? (
           <div className="py-10 text-center text-xs text-slate-500 bg-slate-50/70 rounded-xl border border-slate-200/80">
@@ -195,9 +373,9 @@ export const OrganizationDialog: React.FC = () => {
                     </Badge>
                   </div>
 
-                  {typeof s.payload.confidence === 'number' && (
+                  {(typeof s.payload.similarity === 'number' || typeof s.payload.confidence === 'number') && (
                     <span className="text-[10px] font-mono text-slate-400">
-                      {Math.round(s.payload.confidence * 100)}% match
+                      {Math.round(((s.payload.similarity ?? s.payload.confidence) || 0) * 100)}% match
                     </span>
                   )}
                 </div>

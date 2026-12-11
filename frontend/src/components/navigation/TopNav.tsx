@@ -16,7 +16,8 @@ import {
   StickyNote,
   BarChart3,
   Layers,
-  X
+  X,
+  Smartphone
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { WorkspaceSelector } from './WorkspaceSelector';
@@ -45,7 +46,8 @@ export const TopNav: React.FC<TopNavProps> = ({ onLaunchDemo }) => {
     setViewMode,
     setSelectedItem,
     isInspectorOpen, 
-    toggleInspector 
+    toggleInspector,
+    setMobileMonitorOpen,
   } = useWorkspaceStore();
 
   const [searchResults, setSearchResults] = useState<CanvasNodeResponse[]>([]);
@@ -317,6 +319,17 @@ export const TopNav: React.FC<TopNavProps> = ({ onLaunchDemo }) => {
             <span className="hidden sm:inline">Experiments</span>
           </button>}
 
+
+          {activeWorkspaceId && (
+            <button
+              onClick={() => setMobileMonitorOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200/90 text-xs font-medium text-slate-700 hover:text-teal-800 hover:bg-teal-50/60 transition-colors shadow-2xs shrink-0 cursor-pointer"
+              title="Open Mobile Research Monitoring View"
+            >
+              <Smartphone className="h-3.5 w-3.5 text-teal-600" />
+              <span className="hidden md:inline">Mobile</span>
+            </button>
+          )}
 
           {viewMode !== 'overview' && <button
             data-demo-id="inspector-toggle-btn"

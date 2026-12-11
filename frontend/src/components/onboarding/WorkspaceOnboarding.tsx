@@ -23,6 +23,7 @@ export const WorkspaceOnboarding: React.FC<WorkspaceOnboardingProps> = ({ onDism
     setPaperIngestDialogOpen,
     setExperimentDialogOpen,
     setViewMode,
+    setInspectorOpen,
     triggerGraphRefresh,
     addTimelineEvent,
   } = useWorkspaceStore();
@@ -50,7 +51,7 @@ export const WorkspaceOnboarding: React.FC<WorkspaceOnboardingProps> = ({ onDism
     setSubmitting(true);
     try {
       await saveObjective(objective);
-      await apiClient.createNode(activeWorkspaceId, {
+      const qNode = await apiClient.createNode(activeWorkspaceId, {
         node_type: 'question',
         title: objective.trim().slice(0, 120),
         summary: objective.trim(),
@@ -59,14 +60,29 @@ export const WorkspaceOnboarding: React.FC<WorkspaceOnboardingProps> = ({ onDism
         position_x: 240,
         position_y: 160,
       });
+      const planNode = await apiClient.createNode(activeWorkspaceId, {
+        node_type: 'note',
+        title: 'Initial Research Plan',
+        summary: `Objective: ${objective.trim()}\n1. Import primary papers or datasets.\n2. Analyze documents & extract verifiable evidence.\n3. Formulate a testable hypothesis.\n4. Design & run a reproducible CPU experiment.`,
+        status: 'active',
+        source: 'Guided Onboarding Plan',
+        position_x: 240,
+        position_y: 360,
+      });
+      await apiClient.createEdge(activeWorkspaceId, {
+        source: qNode.id,
+        target: planNode.id,
+        label: 'guides',
+      }).catch(() => {});
       addTimelineEvent({
         agent: 'Researcher',
-        action: 'Defined research objective',
+        action: 'Defined research objective & initial plan',
         status: 'completed',
         details: objective.trim(),
       });
       triggerGraphRefresh();
       setViewMode('graph');
+      setInspectorOpen(true);
       onDismissToBlank();
     } catch (err) {
       console.error('Failed to start research:', err);

@@ -1,7 +1,7 @@
 import uuid
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -114,6 +114,27 @@ def diagnose_error_message(
     return ResearchMemoryService.diagnose_error(workspace_id, payload.error_message, db)
 
 
+@router.get("/memory/summary")
+def get_comprehensive_memory_summary(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+):
+    """Feature 31: Retrieve all 6 persistent memory categories (knowledge, experiment, failure, fix, decision, agent)."""
+    verify_workspace(workspace_id, db)
+    return ResearchMemoryService.get_comprehensive_memory(workspace_id, db)
+
+
+@router.post("/memories/check-attempt")
+def check_prior_attempt(
+    workspace_id: str,
+    configuration: Dict[str, Any] = Body(...),
+    db: Session = Depends(get_db),
+):
+    """Feature 31: Check whether a proposed configuration was previously attempted and retrieve its outcome."""
+    verify_workspace(workspace_id, db)
+    return ResearchMemoryService.check_prior_attempt(workspace_id, configuration, db)
+
+
 # ============================================================================
 # 3. Next-Best-Experiment Engine Endpoints
 # ============================================================================
@@ -132,10 +153,26 @@ def list_experiment_recommendations(
         completed_run = db.query(ExperimentRun).filter(
             ExperimentRun.workspace_id == workspace_id,
             ExperimentRun.status == "completed",
-        ).first()
+        ).order_by(ExperimentRun.created_at.desc()).first()
         if completed_run:
             recs = NextBestExperimentEngine.generate_recommendations_for_run(completed_run, db)
     return recs
+
+
+@router.post("/recommendations/generate", response_model=List[ExperimentRecommendationResponse])
+def generate_recommendations(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+):
+    """Feature 33: Explicitly generate validated next-best-experiment proposals from the latest completed run."""
+    verify_workspace(workspace_id, db)
+    completed_run = db.query(ExperimentRun).filter(
+        ExperimentRun.workspace_id == workspace_id,
+        ExperimentRun.status == "completed",
+    ).order_by(ExperimentRun.created_at.desc()).first()
+    if not completed_run:
+        return []
+    return NextBestExperimentEngine.generate_recommendations_for_run(completed_run, db)
 
 
 @router.put("/recommendations/{rec_id}", response_model=ExperimentRecommendationResponse)
@@ -179,12 +216,19 @@ def materialize_recommendation_as_experiment(
     if not rec:
         raise HTTPException(status_code=404, detail="Recommendation not found")
 
+    source_run = None
+    if rec.source_experiment_id:
+        source_run = db.query(ExperimentRun).filter_by(
+            workspace_id=workspace_id, id=rec.source_experiment_id
+        ).first()
+    tmpl = source_run.template_type if source_run else "time_series_forecasting"
+
     new_run_id = f"exp-{uuid.uuid4().hex[:10]}"
     new_run = ExperimentRun(
         id=new_run_id,
         workspace_id=workspace_id,
         name=rec.title,
-        template_type="time_series_forecasting",
+        template_type=tmpl,
         status="proposed",
         configuration=rec.proposed_configuration,
         metrics={},
@@ -194,7 +238,7 @@ def materialize_recommendation_as_experiment(
     )
     db.add(new_run)
 
-    # Add Experiment Node on Canvas
+    # Add Experiment Node on Canvas & link to source experiment if present
     node_id = f"node-exp-{new_run_id[-6:]}"
     existing_count = db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).count()
     exp_node = CanvasNode(
@@ -210,6 +254,23 @@ def materialize_recommendation_as_experiment(
         node_metadata={"run_id": new_run_id, "recommendation_id": rec.id},
     )
     db.add(exp_node)
+
+    if rec.source_experiment_id:
+        from app.models.canvas import CanvasEdge
+        src_node = db.query(CanvasNode).filter(
+            CanvasNode.workspace_id == workspace_id,
+            CanvasNode.node_type == "experiment",
+            CanvasNode.node_metadata["run_id"].as_string() == rec.source_experiment_id,
+        ).first()
+        if src_node:
+            db.add(CanvasEdge(
+                id=f"edge-rec-{new_run_id[-6:]}",
+                workspace_id=workspace_id,
+                source=src_node.id,
+                target=node_id,
+                label="extends",
+                edge_type="smoothstep",
+            ))
 
     rec.status = "executed"
     ws.updated_at = datetime.now(timezone.utc)

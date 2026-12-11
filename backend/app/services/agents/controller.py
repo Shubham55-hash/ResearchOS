@@ -1,50 +1,18 @@
+import time
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional
+from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from app.models.agent_task import AgentTask
-from app.models.canvas import CanvasNode, CanvasEdge
-from app.services.agents.specialists import (
-    LibrarianAgent,
-    PaperAnalystAgent,
-    ExperimentEngineerAgent,
-    ReviewerAgent,
-    ResearchStrategistAgent,
-    AgentProposal,
-)
+from app.models.canvas import CanvasEdge, CanvasNode
+from app.models.experiment import ExperimentRun
+from app.models.paper import Paper
+from app.services.agents.registry import evaluate, grounded_proposal, log_activity, select
 
 
 class AgentController:
-    """Orchestrates specialist agents, selects appropriate roles, and enforces researcher governance."""
-
-    def __init__(self):
-        self.specialists = {
-            "Librarian Agent": LibrarianAgent(),
-            "Paper Analyst Agent": PaperAnalystAgent(),
-            "Experiment Engineer Agent": ExperimentEngineerAgent(),
-            "Reviewer Agent": ReviewerAgent(),
-            "Research Strategist Agent": ResearchStrategistAgent(),
-        }
-
-    def select_specialist(self, description: str, requested_name: Optional[str] = None):
-        """Intelligently routes the task to the most qualified specialist agent."""
-        if requested_name and requested_name in self.specialists:
-            return self.specialists[requested_name]
-
-        desc_lower = description.lower()
-        if any(k in desc_lower for k in ["next", "strategy", "strategic", "roadmap", "plan", "direction", "future"]):
-            return self.specialists["Research Strategist Agent"]
-        elif any(k in desc_lower for k in ["source", "literature", "cluster", "topic", "citation", "biblio"]):
-            return self.specialists["Librarian Agent"]
-        elif any(k in desc_lower for k in ["claim", "paper", "extract", "evidence", "abstract"]):
-            return self.specialists["Paper Analyst Agent"]
-        elif any(k in desc_lower for k in ["experiment", "benchmark", "template", "runner", "cv", "latency"]):
-            return self.specialists["Experiment Engineer Agent"]
-        elif any(k in desc_lower for k in ["review", "valid", "check", "audit", "sanity", "verify"]):
-            return self.specialists["Reviewer Agent"]
-        else:
-            return self.specialists["Research Strategist Agent"]
+    """Orchestrates specialist agents, routes & delegates multi-step tasks, and enforces researcher governance."""
 
     def submit_task(
         self,
@@ -54,39 +22,43 @@ class AgentController:
         requested_agent: Optional[str],
         db: Session,
     ) -> AgentTask:
-        """Executes specialist proposal generation and records audit log in SQLite."""
-        # Enforce security guideline: No arbitrary shell commands
+        """Executes specialist proposal generation and records audit log & performance metrics in SQLite."""
+        t0 = time.perf_counter()
+        task_input = dict(task_input or {})
         task_input.pop("shell_command", None)
         task_input.pop("exec", None)
 
-        from app.services.agents.registry import select, grounded_proposal
-        from app.models.paper import Paper
-        from app.models.experiment import ExperimentRun
         agent, reason = select(workspace_id, task_description, requested_agent, db)
-        task_input = {**task_input, 'agent_id': agent.id, 'configuration_version': agent.configuration.get('version'), 'selection_reason': reason}
-        
-        # Workspace context
-        existing_nodes = db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).all()
-        context = {
-            "nodes_count": len(existing_nodes),
-            "node_types": [n.node_type for n in existing_nodes],
+        task_input = {
+            **task_input,
+            'agent_id': agent.id,
+            'configuration_version': agent.configuration.get('version'),
+            'selection_reason': reason,
         }
 
-        # Generate proposal
+        existing_nodes = db.query(CanvasNode).filter(CanvasNode.workspace_id == workspace_id).all()
         if task_input.get('node_id') and not any(n.id == task_input['node_id'] for n in existing_nodes):
             raise ValueError('Selected item is not in this workspace')
+
         tools = set(agent.configuration.get('allowed_tools', []))
         if 'propose_node' not in tools:
             raise ValueError('This agent is not allowed to propose findings')
-        proposal = grounded_proposal(agent, task_description, task_input,
+
+        proposal = grounded_proposal(
+            agent,
+            task_description,
+            task_input,
             existing_nodes if 'read_workspace' in tools else [],
             db.query(Paper).filter_by(workspace_id=workspace_id).all() if 'read_papers' in tools else [],
-            db.query(ExperimentRun).filter_by(workspace_id=workspace_id).all() if 'read_memory' in tools else [])
+            db.query(ExperimentRun).filter_by(workspace_id=workspace_id).all() if 'read_memory' in tools else [],
+            db=db,
+        )
 
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         task = AgentTask(
             id=f"task-{uuid.uuid4().hex[:10]}",
             workspace_id=workspace_id,
-            agent_name=proposal.agent_name,
+            agent_name=agent.name,
             task_description=proposal.task_description,
             status="proposed",
             task_input=task_input,
@@ -97,8 +69,124 @@ class AgentController:
             is_simulated=proposal.is_simulated,
         )
         db.add(task)
+        log_activity(
+            workspace_id=workspace_id,
+            actor=agent.name,
+            event_type="task_proposed",
+            summary=f"{agent.name} prepared proposal: {proposal.proposed_action.get('proposal_summary', task_description)[:120]}",
+            db=db,
+            status="proposed",
+            details={"task_id": task.id, "selection_reason": reason},
+        )
         db.commit()
         db.refresh(task)
+        evaluate(task, db, execution_ms=elapsed_ms, tool_success=True)
+        return task
+
+    def orchestrate_workflow(
+        self,
+        workspace_id: str,
+        objective: str,
+        node_id: Optional[str],
+        db: Session,
+    ) -> Dict[str, Any]:
+        """Coordinate a multi-agent pipeline (Paper Analyst -> Reviewer -> Experiment Engineer -> Strategist)."""
+        pipeline = [
+            ("Paper Analyst Agent", f"Extract claims and methodology context for: {objective}"),
+            ("Reviewer Agent", f"Audit evidence provenance and potential conflicts for: {objective}"),
+            ("Experiment Engineer Agent", f"Prepare a validated CPU experiment configuration for: {objective}"),
+            ("Research Strategist Agent", f"Recommend next research direction for: {objective}"),
+        ]
+        created_tasks: List[AgentTask] = []
+        prev_task_id: Optional[str] = None
+        for agent_name, desc in pipeline:
+            t_in: Dict[str, Any] = {"orchestrated": True, "objective": objective}
+            if node_id:
+                t_in["node_id"] = node_id
+            if prev_task_id:
+                t_in["depends_on_task_id"] = prev_task_id
+            try:
+                t = self.submit_task(workspace_id, desc, t_in, agent_name, db)
+                created_tasks.append(t)
+                prev_task_id = t.id
+            except ValueError:
+                continue
+
+        log_activity(
+            workspace_id=workspace_id,
+            actor="Agent Controller",
+            event_type="workflow_orchestrated",
+            summary=f"Coordinated {len(created_tasks)} specialist agent(s) for '{objective[:80]}'. Awaiting researcher approval.",
+            db=db,
+            status="proposed",
+            details={"task_ids": [t.id for t in created_tasks]},
+        )
+        db.commit()
+        return {
+            "objective": objective,
+            "tasks_created": len(created_tasks),
+            "tasks": created_tasks,
+            "combined_summary": " | ".join(
+                f"{t.agent_name}: {(t.proposed_action or {}).get('proposal_summary', t.task_description)}"
+                for t in created_tasks
+            ),
+        }
+
+    def redirect_task(
+        self,
+        task: AgentTask,
+        target_agent: str,
+        reason: Optional[str],
+        db: Session,
+    ) -> AgentTask:
+        """Researcher Control: Redirect a pending or paused task to another active specialist."""
+        if task.status not in {"proposed", "paused"}:
+            raise ValueError(f"Only proposed or paused tasks can be redirected. Current status: '{task.status}'.")
+        t0 = time.perf_counter()
+        agent, sel_reason = select(task.workspace_id, task.task_description, target_agent, db)
+        if 'propose_node' not in set(agent.configuration.get('allowed_tools', [])):
+            raise ValueError('This agent is not allowed to propose findings')
+        existing_nodes = db.query(CanvasNode).filter(CanvasNode.workspace_id == task.workspace_id).all()
+        tools = set(agent.configuration.get('allowed_tools', []))
+
+        new_input = {
+            **(task.task_input or {}),
+            'agent_id': agent.id,
+            'configuration_version': agent.configuration.get('version'),
+            'redirected_from': task.agent_name,
+            'redirect_reason': reason or 'Researcher redirected task',
+            'selection_reason': sel_reason,
+        }
+        proposal = grounded_proposal(
+            agent,
+            task.task_description,
+            new_input,
+            existing_nodes if 'read_workspace' in tools else [],
+            db.query(Paper).filter_by(workspace_id=task.workspace_id).all() if 'read_papers' in tools else [],
+            db.query(ExperimentRun).filter_by(workspace_id=task.workspace_id).all() if 'read_memory' in tools else [],
+            db=db,
+        )
+        task.agent_name = agent.name
+        task.status = "proposed"
+        task.task_input = new_input
+        task.proposed_action = proposal.proposed_action
+        task.evidence_explanation = proposal.evidence_explanation
+        task.confidence_score = proposal.confidence_score
+        task.confidence_explanation = proposal.confidence_explanation
+        task.updated_at = datetime.now(timezone.utc)
+
+        log_activity(
+            workspace_id=task.workspace_id,
+            actor="Researcher",
+            event_type="task_redirected",
+            summary=f"Redirected task '{task.task_description[:60]}' to {agent.name}",
+            db=db,
+            status="proposed",
+            details={"task_id": task.id, "target_agent": agent.name, "reason": reason},
+        )
+        db.commit()
+        db.refresh(task)
+        evaluate(task, db, execution_ms=(time.perf_counter() - t0) * 1000.0, tool_success=True)
         return task
 
     def approve_task(self, task: AgentTask, db: Session) -> Dict[str, Any]:
@@ -110,10 +198,10 @@ class AgentController:
         action_type = action.get("action_type")
         materialized_node_id = None
         materialized_edge_id = None
+        nd: Dict[str, Any] = {}
 
         if action_type == "create_node" and "node_data" in action:
             nd = action["node_data"]
-            # Position new node relative to existing nodes
             existing_count = db.query(CanvasNode).filter(CanvasNode.workspace_id == task.workspace_id).count()
             pos_x = 200.0 + (existing_count * 35) % 400
             pos_y = 180.0 + (existing_count * 25) % 300
@@ -126,23 +214,23 @@ class AgentController:
             }
 
             if nd.get("node_type") == "experiment":
-                from app.models.experiment import ExperimentRun
                 exp_run_id = f"exp-{uuid.uuid4().hex[:10]}"
+                exp_cfg = nd.get("configuration") or {
+                    "enhanced_model": "HistGradientBoosting",
+                    "train_split_ratio": 0.8,
+                    "lag_hours": [1, 2, 24],
+                    "rolling_windows": [6, 24],
+                    "use_calendar_features": True,
+                    "use_temperature_feature": True,
+                    "random_state": 42,
+                }
                 exp_run = ExperimentRun(
                     id=exp_run_id,
                     workspace_id=task.workspace_id,
                     name=nd.get("title", task.task_description[:50]),
                     template_type=nd.get("template_type", "time_series_forecasting"),
                     status="proposed",
-                    configuration={
-                        "enhanced_model": "HistGradientBoosting",
-                        "train_split_ratio": 0.8,
-                        "lag_hours": [1, 2, 24],
-                        "rolling_windows": [6, 24],
-                        "use_calendar_features": True,
-                        "use_temperature_feature": True,
-                        "random_state": 42,
-                    },
+                    configuration=exp_cfg,
                     metrics={},
                     runtime_seconds=0.0,
                     logs=f"[SYSTEM] Approved from {task.agent_name} proposal. Awaiting researcher execution.\n",
@@ -166,8 +254,7 @@ class AgentController:
             db.add(new_node)
             materialized_node_id = node_id
 
-            # If workspace has a paper or primary question, connect it
-            source_ids = [s.get('node_id') for s in node_metadata.get('sources', [])]
+            source_ids = [s.get('node_id') for s in node_metadata.get('sources', []) if isinstance(s, dict)]
             primary_paper = db.query(CanvasNode).filter(
                 CanvasNode.workspace_id == task.workspace_id,
                 CanvasNode.id.in_(source_ids)
@@ -188,10 +275,18 @@ class AgentController:
 
         task.status = "approved"
         task.updated_at = datetime.now(timezone.utc)
+        log_activity(
+            workspace_id=task.workspace_id,
+            actor="Researcher",
+            event_type="task_approved",
+            summary=f"Approved {task.agent_name} proposal: {task.task_description[:100]}",
+            db=db,
+            status="approved",
+            details={"task_id": task.id, "materialized_node_id": materialized_node_id},
+        )
         db.commit()
 
-        from app.services.agents.registry import evaluate
-        evaluate(task, db)
+        evaluate(task, db, tool_success=True)
 
         try:
             from app.services.snapshot_service import SnapshotService
@@ -228,9 +323,17 @@ class AgentController:
 
         task.status = "rejected"
         task.updated_at = datetime.now(timezone.utc)
+        log_activity(
+            workspace_id=task.workspace_id,
+            actor="Researcher",
+            event_type="task_rejected",
+            summary=f"Rejected {task.agent_name} proposal: {task.task_description[:100]}",
+            db=db,
+            status="rejected",
+            details={"task_id": task.id},
+        )
         db.commit()
-        from app.services.agents.registry import evaluate
-        evaluate(task, db)
+        evaluate(task, db, tool_success=True)
         return {"status": "rejected", "task_id": task.id}
 
     def edit_proposal(
@@ -263,16 +366,26 @@ class AgentController:
             task.proposed_action = {**(task.proposed_action or {}), **updates["proposed_action"]}
 
         task.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(task)
+        if db is not None:
+            db.commit()
+            db.refresh(task)
         return task
 
     def pause_task(self, task: AgentTask, db: Session) -> Dict[str, Any]:
         """Researcher Control: Pause task."""
-        if task.status != "proposed" and task.status != "pending" and task.status != "running":
+        if task.status not in {"proposed", "pending", "running"}:
             raise ValueError(f"Task in status '{task.status}' cannot be paused.")
         task.status = "paused"
         task.updated_at = datetime.now(timezone.utc)
+        log_activity(
+            workspace_id=task.workspace_id,
+            actor="Researcher",
+            event_type="task_paused",
+            summary=f"Paused task assigned to {task.agent_name}",
+            db=db,
+            status="paused",
+            details={"task_id": task.id},
+        )
         db.commit()
         return {"status": "paused", "task_id": task.id}
 
@@ -282,16 +395,35 @@ class AgentController:
             raise ValueError(f"Only paused tasks can be resumed. Current status: '{task.status}'.")
         task.status = "proposed"
         task.updated_at = datetime.now(timezone.utc)
+        log_activity(
+            workspace_id=task.workspace_id,
+            actor="Researcher",
+            event_type="task_resumed",
+            summary=f"Resumed task assigned to {task.agent_name}",
+            db=db,
+            status="proposed",
+            details={"task_id": task.id},
+        )
         db.commit()
         return {"status": "proposed", "task_id": task.id}
 
     def cancel_task(self, task: AgentTask, db: Session) -> Dict[str, Any]:
         """Researcher Control: Cancel task."""
         if task.status in ["approved", "completed"]:
-            raise ValueError(f"Cannot cancel a completed/approved task.")
+            raise ValueError("Cannot cancel a completed/approved task.")
         task.status = "cancelled"
         task.updated_at = datetime.now(timezone.utc)
+        log_activity(
+            workspace_id=task.workspace_id,
+            actor="Researcher",
+            event_type="task_cancelled",
+            summary=f"Cancelled task: {task.task_description[:100]}",
+            db=db,
+            status="cancelled",
+            details={"task_id": task.id},
+        )
         db.commit()
+        evaluate(task, db, tool_success=True)
         return {"status": "cancelled", "task_id": task.id}
 
 

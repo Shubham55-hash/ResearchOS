@@ -283,7 +283,7 @@ def test_read_only_share_link():
         db.commit()
 
         # 1. Generate share link
-        share_res = client.post(f"/api/v1/workspaces/{ws_id}/share/link")
+        share_res = client.post(f"/api/v1/workspaces/{ws_id}/share/link", headers={"Authorization": "Bearer share-test-owner"})
         assert share_res.status_code == 200
         data = share_res.json()
         assert "share_token" in data
@@ -494,7 +494,7 @@ def test_share_token_persistence_across_cache_reload_regression():
         db.commit()
 
         # Create share link
-        share_res = client.post(f"/api/v1/workspaces/{ws_id}/share/link")
+        share_res = client.post(f"/api/v1/workspaces/{ws_id}/share/link", headers={"Authorization": "Bearer share-test-owner"})
         assert share_res.status_code == 200
         share_token = share_res.json()["share_token"]
 
@@ -511,3 +511,8 @@ def test_share_token_persistence_across_cache_reload_regression():
         db.query(Workspace).filter(Workspace.id == ws_id).delete()
         db.commit()
         db.close()
+
+
+@pytest.fixture(autouse=True)
+def share_owner_environment(monkeypatch):
+    monkeypatch.setenv("RESEARCHOS_OWNER_TOKEN", "share-test-owner")

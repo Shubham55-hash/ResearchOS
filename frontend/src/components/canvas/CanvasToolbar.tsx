@@ -13,7 +13,13 @@ import {
   ChevronDown,
   Network,
   Crosshair,
-  List as ListIcon
+  List as ListIcon,
+  Globe,
+  BookOpen,
+  Quote,
+  AlertTriangle,
+  Wrench,
+  Bot
 } from 'lucide-react';
 import { ResearchNodeType } from '../../types/api';
 import { useWorkspaceStore } from '../../store/workspaceStore';
@@ -30,17 +36,21 @@ const TOOLBAR_GROUPS = [
   {
     category: 'Sources',
     items: [
-      ...(['webpage', 'notebook', 'evidence', 'failure', 'fix', 'agent_finding'] as ResearchNodeType[]).map(type => ({ type, label: type.replace('_', ' '), icon: <FileText className="h-3.5 w-3.5 text-slate-700" /> })),
       { type: 'paper' as ResearchNodeType, label: 'Import paper', icon: <FileText className="h-3.5 w-3.5 text-teal-700" /> },
+      { type: 'document' as ResearchNodeType, label: 'Document', icon: <FileText className="h-3.5 w-3.5 text-slate-700" /> },
+      { type: 'webpage' as ResearchNodeType, label: 'Webpage', icon: <Globe className="h-3.5 w-3.5 text-sky-700" /> },
+      { type: 'notebook' as ResearchNodeType, label: 'Notebook', icon: <BookOpen className="h-3.5 w-3.5 text-indigo-700" /> },
       { type: 'question' as ResearchNodeType, label: 'Question', icon: <HelpCircle className="h-3.5 w-3.5 text-sky-700" /> },
     ],
   },
   {
     category: 'Research',
     items: [
+      { type: 'evidence' as ResearchNodeType, label: 'Evidence', icon: <Quote className="h-3.5 w-3.5 text-teal-700" /> },
       { type: 'hypothesis' as ResearchNodeType, label: 'Hypothesis', icon: <Lightbulb className="h-3.5 w-3.5 text-amber-700" /> },
       { type: 'note' as ResearchNodeType, label: 'Note', icon: <StickyNote className="h-3.5 w-3.5 text-amber-600" /> },
       { type: 'topic' as ResearchNodeType, label: 'Topic', icon: <Layers className="h-3.5 w-3.5 text-slate-700" /> },
+      { type: 'agent_finding' as ResearchNodeType, label: 'Agent finding', icon: <Bot className="h-3.5 w-3.5 text-teal-700" /> },
     ],
   },
   {
@@ -50,6 +60,8 @@ const TOOLBAR_GROUPS = [
       { type: 'code' as ResearchNodeType, label: 'Code', icon: <Code2 className="h-3.5 w-3.5 text-violet-700" /> },
       { type: 'experiment' as ResearchNodeType, label: 'Forecast experiment', icon: <Cpu className="h-3.5 w-3.5 text-emerald-700" /> },
       { type: 'result' as ResearchNodeType, label: 'Result', icon: <CheckCircle className="h-3.5 w-3.5 text-teal-700" /> },
+      { type: 'failure' as ResearchNodeType, label: 'Failure', icon: <AlertTriangle className="h-3.5 w-3.5 text-rose-600" /> },
+      { type: 'fix' as ResearchNodeType, label: 'Fix', icon: <Wrench className="h-3.5 w-3.5 text-emerald-700" /> },
     ],
   },
 ];

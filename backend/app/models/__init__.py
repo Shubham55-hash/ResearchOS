@@ -9,6 +9,9 @@ from app.models.canvas import CanvasNode, CanvasEdge
 from app.models.agent_task import AgentTask
 from app.models.snapshot import WorkspaceSnapshot
 from app.models.intelligence import EvidenceConflict, ResearchMemory, ExperimentRecommendation
+from app.models.activity_event import ActivityEvent
+from app.models.dataset import Dataset
+from app.models.share import WorkspaceShare
 
 __all__ = [
     "BaseModel", 
@@ -23,5 +26,8 @@ __all__ = [
     "WorkspaceSnapshot",
     "EvidenceConflict",
     "ResearchMemory",
-    "ExperimentRecommendation"
+    "ExperimentRecommendation",
+    "ActivityEvent",
+    "Dataset",
+    "WorkspaceShare",
 ]

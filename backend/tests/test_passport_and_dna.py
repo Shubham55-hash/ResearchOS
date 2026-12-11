@@ -48,6 +48,9 @@ def test_experiment_passport_generation():
         db.add(ws)
         db.commit()
 
+        from app.services.dataset_service import DatasetService
+        DatasetService.register_dataset_from_path(workspace_id=ws_id, name='Passport test demand', file_path=os.path.abspath(TEST_DATASET_PATH), db=db)
+
         run = ExperimentRun(
             id=run_id,
             workspace_id=ws.id,

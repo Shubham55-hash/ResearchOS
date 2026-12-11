@@ -2,8 +2,23 @@ import os
 import re
 import json
 from typing import Dict, Any, List, Optional
+import httpx
 from pydantic import BaseModel
 from app.config import settings
+
+
+def classify_document_content(text: str, title: str = "") -> str:
+    """Classify a document by content and structure into canonical ResearchOS categories."""
+    combined = f"{title} {text[:3500]}".lower()
+    if any(k in combined for k in ["invoice", "pvt ltd", "private limited", "balance sheet", "quarterly revenue", "agreement", "company incorporation", "tax", "gst"]):
+        return "business_document"
+    if any(k in combined for k in ["abstract", "methodology", "experiment", "hypothesis", "arxiv", "et al.", "dataset", "baseline", "evaluation"]):
+        return "research_paper"
+    if any(k in combined for k in ["architecture", "specification", "benchmark", "technical report", "system"]):
+        return "technical_report"
+    if any(k in combined for k in ["csv", "columns", "rows", "schema", "time series"]):
+        return "dataset"
+    return "general_document" if text.strip() else "unknown"
 
 
 class KeyClaim(BaseModel):
@@ -32,6 +47,12 @@ class PaperAnalysisResult(BaseModel):
 class BaseLLMAdapter:
     def analyze(self, raw_data: Dict[str, Any]) -> PaperAnalysisResult:
         raise NotImplementedError
+
+    def complete_json(self, system_prompt: str, user_prompt: str) -> Optional[Dict[str, Any]]:
+        return None
+
+    def complete_text(self, system_prompt: str, user_prompt: str) -> Optional[str]:
+        return None
 
 
 class LocalHeuristicAdapter(BaseLLMAdapter):
@@ -215,20 +236,27 @@ class LocalHeuristicAdapter(BaseLLMAdapter):
             if len(claims) >= 5:
                 break
 
-        # If few claims detected, provide canonical extracted claims from abstract/findings
+        # Fallback to substantive source-grounded sentences from the actual document if regex markers were absent
         if len(claims) == 0:
-            claims.append(KeyClaim(
-                id="claim-1",
-                claim="Model performance scales predictably when parameter count and training data are jointly optimized.",
-                source_reference="Page 1, Abstract",
-                excerpt="Abstract states that compute-optimal training requires equal scaling of model parameters and data.",
-            ))
-            claims.append(KeyClaim(
-                id="claim-2",
-                claim="Memory bandwidth saturation forms the primary throughput floor during localized CPU execution.",
-                source_reference="Page 2, Section: Methodology",
-                excerpt="Evaluation shows memory bus contention limits ALU saturation under multi-threaded CPU workloads.",
-            ))
+            for page_info in pages_text:
+                p_num = page_info.get("page", 1)
+                text = (page_info.get("text") or "").strip()
+                if not text:
+                    continue
+                for s in re.split(r"(?<=[.?!])\s+", text):
+                    s_clean = s.strip()
+                    if 40 <= len(s_clean) <= 280:
+                        claims.append(KeyClaim(
+                            id=f"claim-{claim_idx}",
+                            claim=s_clean,
+                            source_reference=f"Page {p_num}",
+                            excerpt=f"... {s_clean} ...",
+                        ))
+                        claim_idx += 1
+                    if len(claims) >= 3:
+                        break
+                if len(claims) >= 3:
+                    break
 
         return claims
 
@@ -253,11 +281,258 @@ class LocalHeuristicAdapter(BaseLLMAdapter):
         return 2024
 
 
+def _resolve_llm_config() -> Optional[Dict[str, str]]:
+    provider = (os.getenv("LLM_PROVIDER") or settings.LLM_PROVIDER or "auto").strip().lower()
+    if provider == "local":
+        return None
+    llm_key = os.getenv("LLM_API_KEY") or settings.LLM_API_KEY
+    openai_key = os.getenv("OPENAI_API_KEY") or settings.OPENAI_API_KEY
+    gemini_key = os.getenv("GEMINI_API_KEY") or settings.GEMINI_API_KEY
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY") or settings.ANTHROPIC_API_KEY
+    model = os.getenv("LLM_MODEL") or settings.LLM_MODEL
+    base_url = os.getenv("LLM_BASE_URL") or settings.LLM_BASE_URL
+
+    if provider == "gemini" or (provider == "auto" and gemini_key):
+        key = gemini_key or llm_key
+        if key and key.strip():
+            return {"provider": "gemini", "api_key": key.strip(), "model": model or "gemini-2.0-flash", "base_url": base_url or "https://generativelanguage.googleapis.com/v1beta"}
+    if provider == "anthropic" or (provider == "auto" and anthropic_key):
+        key = anthropic_key or llm_key
+        if key and key.strip():
+            return {"provider": "anthropic", "api_key": key.strip(), "model": model or "claude-3-5-haiku-latest", "base_url": base_url or "https://api.anthropic.com/v1"}
+    if provider in {"openai", "auto"} and (openai_key or llm_key):
+        key = (openai_key or llm_key or "").strip()
+        if key:
+            return {"provider": "openai", "api_key": key, "model": model or "gpt-4o-mini", "base_url": (base_url or "https://api.openai.com/v1").rstrip("/")}
+    return None
+
+
+class ConfigurableLLMAdapter(LocalHeuristicAdapter):
+    """Configurable LLM adapter (OpenAI-compatible, Gemini, or Anthropic) with deterministic fallback."""
+
+    def __init__(self, cfg: Dict[str, str]):
+        self.cfg = cfg
+
+    def complete_text(self, system_prompt: str, user_prompt: str) -> Optional[str]:
+        provider = self.cfg["provider"]
+        api_key = self.cfg["api_key"]
+        model = self.cfg["model"]
+        base_url = self.cfg["base_url"]
+        try:
+            with httpx.Client(timeout=25.0) as client:
+                if provider == "gemini":
+                    url = f"{base_url}/models/{model}:generateContent?key={api_key}"
+                    resp = client.post(url, json={
+                        "systemInstruction": {"parts": [{"text": system_prompt}]},
+                        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                        "generationConfig": {"temperature": 0.2},
+                    })
+                    resp.raise_for_status()
+                    data = resp.json()
+                    parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                    return "".join(p.get("text", "") for p in parts).strip() or None
+                if provider == "anthropic":
+                    resp = client.post(
+                        f"{base_url}/messages",
+                        headers={
+                            "x-api-key": api_key,
+                            "anthropic-version": "2023-06-01",
+                            "content-type": "application/json",
+                        },
+                        json={
+                            "model": model,
+                            "max_tokens": 1200,
+                            "system": system_prompt,
+                            "messages": [{"role": "user", "content": user_prompt}],
+                        },
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    parts = data.get("content") or []
+                    return "".join(p.get("text", "") for p in parts if p.get("type") == "text").strip() or None
+
+                resp = client.post(
+                    f"{base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": model,
+                        "temperature": 0.2,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    },
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                return (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip() or None
+        except Exception:
+            return None
+
+    def complete_json(self, system_prompt: str, user_prompt: str) -> Optional[Dict[str, Any]]:
+        raw = self.complete_text(
+            system_prompt + " Respond with valid JSON only, without markdown fences.",
+            user_prompt,
+        )
+        if not raw:
+            return None
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.MULTILINE)
+        try:
+            parsed = json.loads(cleaned)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    def analyze(self, raw_data: Dict[str, Any]) -> PaperAnalysisResult:
+        baseline = super().analyze(raw_data)
+        full_text = (raw_data.get("full_text") or "")[:12000]
+        if not full_text.strip():
+            return baseline
+        parsed = self.complete_json(
+            "You are a scientific paper analyst. Extract grounded information strictly from the supplied text. Never fabricate claims or metrics.",
+            json.dumps({
+                "title": baseline.title,
+                "pages_count": baseline.pages_count,
+                "text_excerpt": full_text,
+                "schema": {
+                    "research_question": "string",
+                    "method": "string",
+                    "main_findings": ["string"],
+                    "dataset": "string",
+                    "limitations": ["string"],
+                    "key_claims": [{"claim": "string", "source_reference": "Page N", "excerpt": "string"}],
+                },
+            }),
+        )
+        if not parsed:
+            return baseline
+        claims: List[KeyClaim] = []
+        for idx, item in enumerate(parsed.get("key_claims") or [], 1):
+            if isinstance(item, dict) and item.get("claim"):
+                claims.append(KeyClaim(
+                    id=f"claim-{idx}",
+                    claim=str(item["claim"])[:300],
+                    source_reference=str(item.get("source_reference") or "Page 1"),
+                    excerpt=str(item.get("excerpt") or item["claim"])[:300],
+                ))
+        return PaperAnalysisResult(
+            title=baseline.title,
+            authors=baseline.authors,
+            year=baseline.year,
+            abstract=baseline.abstract,
+            pages_count=baseline.pages_count,
+            research_question=str(parsed.get("research_question") or baseline.research_question),
+            method=str(parsed.get("method") or baseline.method),
+            main_findings=[str(f) for f in (parsed.get("main_findings") or baseline.main_findings)][:5],
+            dataset=str(parsed.get("dataset") or baseline.dataset),
+            limitations=[str(l) for l in (parsed.get("limitations") or baseline.limitations)][:4],
+            key_claims=claims or baseline.key_claims,
+            analysis_mode="llm_enhanced",
+            disclaimer=f"AI-assisted extraction via {self.cfg['provider']} ({self.cfg['model']}). Verify claims against source excerpts.",
+        )
+
+
+def answer_document_question(
+    question: str,
+    pages_text: List[Dict[str, Any]],
+    doc_title: str,
+) -> Dict[str, Any]:
+    """Retrieve relevant document passages and answer strictly from supported source text."""
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.metrics.pairwise import cosine_similarity
+
+    chunks: List[Dict[str, Any]] = []
+    for p in pages_text:
+        p_num = int(p.get("page") or 1)
+        text = (p.get("text") or "").strip()
+        if not text:
+            continue
+        paragraphs = [para.strip() for para in re.split(r"\n\s*\n+", text) if len(para.strip()) > 20]
+        if not paragraphs:
+            paragraphs = [text]
+        for para in paragraphs:
+            chunks.append({"page": p_num, "text": para[:1200]})
+
+    if not chunks:
+        return {
+            "supported": False,
+            "answer": "This question is not supported because the document has no searchable text.",
+            "citations": [],
+            "analysis_mode": "basic_extraction",
+        }
+
+    corpus = [c["text"] for c in chunks] + [question]
+    try:
+        vectorizer = TfidfVectorizer(stop_words="english")
+        matrix = vectorizer.fit_transform(corpus)
+        sims = cosine_similarity(matrix[-1:], matrix[:-1])[0]
+        ranked_idx = sims.argsort()[::-1]
+    except ValueError:
+        sims = [0.0] * len(chunks)
+        ranked_idx = list(range(len(chunks)))
+
+    top_chunks = []
+    for idx in ranked_idx[:3]:
+        score = float(sims[idx])
+        if score >= 0.08:
+            top_chunks.append({**chunks[idx], "score": round(score, 4)})
+
+    if not top_chunks:
+        return {
+            "supported": False,
+            "answer": f"The document '{doc_title}' does not contain sufficient evidence to support an answer to this question.",
+            "citations": [],
+            "analysis_mode": "basic_extraction",
+        }
+
+    analyst = get_paper_analyst()
+    citations = [{"page": c["page"], "excerpt": c["text"][:320]} for c in top_chunks]
+
+    if isinstance(analyst, ConfigurableLLMAdapter):
+        llm_resp = analyst.complete_json(
+            "Answer the researcher's question using ONLY the provided document excerpts. "
+            "If the excerpts do not answer the question, set supported=false and state that clearly.",
+            json.dumps({
+                "document": doc_title,
+                "question": question,
+                "passages": [{"page": c["page"], "text": c["text"]} for c in top_chunks],
+                "schema": {"supported": True, "answer": "string"},
+            }),
+        )
+        if llm_resp and "answer" in llm_resp:
+            return {
+                "supported": bool(llm_resp.get("supported", True)),
+                "answer": str(llm_resp["answer"]),
+                "citations": citations if llm_resp.get("supported", True) else [],
+                "analysis_mode": "llm_enhanced",
+            }
+
+    best_sentences: List[str] = []
+    q_terms = set(re.findall(r"\b[a-zA-Z]{3,}\b", question.lower()))
+    for c in top_chunks:
+        for sent in re.split(r"(?<=[.!?])\s+", c["text"]):
+            s_terms = set(re.findall(r"\b[a-zA-Z]{3,}\b", sent.lower()))
+            if q_terms.intersection(s_terms) and len(sent.strip()) > 20:
+                best_sentences.append(f"[Page {c['page']}] {sent.strip()}")
+                if len(best_sentences) >= 3:
+                    break
+        if len(best_sentences) >= 3:
+            break
+
+    if not best_sentences:
+        best_sentences = [f"[Page {top_chunks[0]['page']}] {top_chunks[0]['text'][:320]}"]
+
+    return {
+        "supported": True,
+        "answer": " ".join(best_sentences),
+        "citations": citations,
+        "analysis_mode": "basic_extraction",
+    }
+
+
 def get_paper_analyst() -> BaseLLMAdapter:
-    """Factory returning configured analyst adapter (Local Heuristic by default or API adapter if key is present)."""
-    # Check for optional API key in environment or settings
-    api_key = os.getenv("LLM_API_KEY") or getattr(settings, "LLM_API_KEY", None)
-    if api_key and api_key.strip():
-        # Future LLM extension adapter can be plugged here
-        pass
+    """Factory returning configured LLM adapter or LocalHeuristicAdapter when no API key is configured."""
+    cfg = _resolve_llm_config()
+    if cfg:
+        return ConfigurableLLMAdapter(cfg)
     return LocalHeuristicAdapter()

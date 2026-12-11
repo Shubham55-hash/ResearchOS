@@ -4,36 +4,55 @@ import { CanvasNodeResponse } from '../../types/api';
 
 interface ResearchProgressBarProps {
   nodes: CanvasNodeResponse[];
+  stages?: {
+    collect?: boolean;
+    understand?: boolean;
+    hypothesize?: boolean;
+    experiment?: boolean;
+    evaluate?: boolean;
+    share?: boolean;
+  };
 }
 
-export const ResearchProgressBar: React.FC<ResearchProgressBarProps> = ({ nodes }) => {
+export const ResearchProgressBar: React.FC<ResearchProgressBarProps> = ({ nodes, stages: backendStages }) => {
   const types = new Set(nodes.map((n) => n.node_type));
+  const hasAnalyzedDoc = nodes.some(
+    (n) => ['paper', 'document', 'webpage'].includes(n.node_type) && Boolean(n.node_metadata?.analysis)
+  );
+  const hasCompletedOrFailedRun = nodes.some(
+    (n) => n.node_type === 'experiment' && ['completed', 'failed'].includes(n.status)
+  );
 
   const stages = [
     {
       id: 'collect',
       label: 'Collect',
-      done: types.has('paper') || types.has('webpage') || types.has('dataset'),
+      done: backendStages?.collect ?? (types.has('paper') || types.has('document') || types.has('webpage') || types.has('dataset')),
     },
     {
       id: 'understand',
       label: 'Understand',
-      done: types.has('question') || types.has('evidence') || types.has('note'),
+      done: backendStages?.understand ?? (hasAnalyzedDoc || types.has('evidence')),
     },
     {
       id: 'hypothesize',
       label: 'Hypothesize',
-      done: types.has('hypothesis'),
+      done: backendStages?.hypothesize ?? types.has('hypothesis'),
     },
     {
       id: 'experiment',
       label: 'Experiment',
-      done: types.has('experiment'),
+      done: backendStages?.experiment ?? (hasCompletedOrFailedRun || types.has('result') || types.has('failure')),
     },
     {
       id: 'evaluate',
       label: 'Evaluate',
-      done: types.has('result') || types.has('failure') || types.has('fix'),
+      done: backendStages?.evaluate ?? types.has('result'),
+    },
+    {
+      id: 'share',
+      label: 'Share',
+      done: Boolean(backendStages?.share),
     },
   ];
 
