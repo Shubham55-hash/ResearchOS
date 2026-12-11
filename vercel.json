@@ -1,0 +1,30 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "backend": {
+      "root": "backend",
+      "framework": "fastapi",
+      "entrypoint": "app.main:app",
+      "devCommand": "python -c \"import os, uvicorn; uvicorn.run('app.main:app', host='0.0.0.0', port=int(os.environ['PORT']))\"",
+      "functions": {
+        "app/main.py": {
+          "maxDuration": 180,
+          "includeFiles": "app/data/electricity_demand.csv",
+          "excludeFiles": "{artifacts,tests,uploads}/**"
+        }
+      }
+    },
+    "frontend": {
+      "root": "frontend",
+      "framework": "vite",
+      "rewrites": [
+        { "source": "/mobile", "destination": "/index.html" },
+        { "source": "/shared/:token", "destination": "/index.html" }
+      ]
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "backend" } },
+    { "source": "/(.*)", "destination": { "service": "frontend" } }
+  ]
+}

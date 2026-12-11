@@ -1,23 +1,22 @@
 from contextlib import asynccontextmanager
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.database import Base, engine, ensure_schema_migrations
+from app.database import initialize_schema
 import app.models  # Ensure all models are registered with Base.metadata
 from app.api import api_router
 from app.api.health import router as root_health_router
-from app.access import router as session_router
+from app.access import install_managed_access, router as session_router
 
-# Ensure tables and safe additive migrations exist immediately
-Base.metadata.create_all(bind=engine)
-ensure_schema_migrations(engine)
+if not settings.RESEARCHOS_MANAGED:
+    initialize_schema()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    ensure_schema_migrations(engine)
+    initialize_schema()
     yield
 
 
@@ -36,6 +35,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+if settings.RESEARCHOS_MANAGED:
+    if not os.getenv("BLOB_READ_WRITE_TOKEN"):
+        raise RuntimeError("Managed deployment requires BLOB_READ_WRITE_TOKEN for a private store.")
+    install_managed_access(app)
 
 # Root-level health endpoint and versioned API router
 app.include_router(root_health_router, prefix="")

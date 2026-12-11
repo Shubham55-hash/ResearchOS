@@ -2,7 +2,7 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Response, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from app.models.paper import Paper
 from app.models.canvas import CanvasNode, CanvasEdge
 from app.schemas.paper import PaperUrlRequest, ClaimToNodeRequest, PaperResponse
 from app.services.paper_analyst import PaperAnalystService
+from app.services.file_storage import is_blob_reference, read_private_file
 from app.services.llm_adapter import (
     classify_document_content,
     get_paper_analyst,
@@ -679,6 +680,12 @@ def get_paper_pdf_file(workspace_id: str, paper_id: int, db: Session = Depends(g
     paper = db.query(Paper).filter(Paper.id == paper_id, Paper.workspace_id == workspace_id).first()
     if not paper or not paper.local_pdf_path:
         raise HTTPException(status_code=404, detail="Original PDF file is not available in local storage.")
+    if is_blob_reference(paper.local_pdf_path):
+        try:
+            content = read_private_file(paper.local_pdf_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Original PDF file is not available.") from exc
+        return Response(content, media_type="application/pdf", headers={"Cache-Control": "private, no-store"})
     from pathlib import Path
     from app.services.paper_analyst import UPLOAD_DIR
     pdf_path = Path(paper.local_pdf_path).resolve()
@@ -699,7 +706,9 @@ def get_document_reader_data(workspace_id: str, node_id: str, db: Session = Depe
 
     paper = _find_paper_for_node(workspace_id, node, db)
     raw_text, pages_text = _resolve_document_text(node, paper)
-    has_pdf = bool(paper and paper.local_pdf_path and os.path.exists(paper.local_pdf_path))
+    has_pdf = bool(paper and paper.local_pdf_path and (
+        is_blob_reference(paper.local_pdf_path) or os.path.isfile(paper.local_pdf_path)
+    ))
 
     evidence_nodes = db.query(CanvasNode).filter(
         CanvasNode.workspace_id == workspace_id,

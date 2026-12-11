@@ -353,6 +353,12 @@ def execute_experiment_async(
     db: Session = Depends(get_db),
 ):
     """Feature 26: Start approved experiment execution asynchronously for live SSE streaming."""
+    from app.config import settings
+
+    if settings.RESEARCHOS_MANAGED:
+        # A serverless invocation may stop running once it returns a response.
+        return execute_experiment(workspace_id, run_id, db)
+
     verify_workspace(workspace_id, db)
     get_run_or_404(workspace_id, run_id, db)
     run = LocalExperimentRunner.claim_approved_run(workspace_id, run_id, db)

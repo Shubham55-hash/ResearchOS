@@ -1,3 +1,4 @@
+import os
 from typing import List, Optional, Union
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,6 +22,7 @@ class Settings(BaseSettings):
         "http://localhost:3000",
     ]
     DATABASE_URL: str = "sqlite:///./researchos.db"
+    RESEARCHOS_MANAGED: bool = False
 
     # Configurable LLM Adapter settings (optional; falls back cleanly to local deterministic extraction)
     LLM_PROVIDER: str = "auto"  # auto | openai | gemini | anthropic | local
@@ -42,3 +44,5 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+if os.getenv("VERCEL_ENV") in {"preview", "production"}:
+    settings.RESEARCHOS_MANAGED = True

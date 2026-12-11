@@ -7,7 +7,6 @@ import tempfile
 import threading
 import time
 import math
-from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -17,6 +16,13 @@ from app.database import SessionLocal
 from app.models.canvas import CanvasEdge, CanvasNode
 from app.models.dataset import Dataset
 from app.models.experiment import ExperimentRun
+from app.services.dataset_service import (
+    BUILTIN_ELECTRICITY_REFERENCE,
+    DatasetService,
+    materialize_dataset,
+    normalize_dataset_reference,
+)
+from app.services.file_storage import is_blob_reference
 from app.services.snapshot_service import SnapshotService
 
 
@@ -89,24 +95,18 @@ class LocalExperimentRunner:
             if not cfg.get("feature_columns") and ds.default_features:
                 cfg["feature_columns"] = ds.default_features
 
-        dataset_path = dataset_path or "experiments/datasets/electricity_demand.csv"
-        if not os.path.isabs(dataset_path):
-            dataset_path = os.path.abspath(dataset_path)
-
         # Authorize the path before opening it or inspecting its schema. Keep the
         # shipped benchmark and legacy paths that resolve to this workspace's registry.
-        resolved = Path(dataset_path).resolve()
-        from app.services.dataset_service import BUILTIN_ELECTRICITY_PATH
-        builtin = Path(BUILTIN_ELECTRICITY_PATH).resolve()
-        allowed = {builtin}
+        dataset_path = normalize_dataset_reference(dataset_path or BUILTIN_ELECTRICITY_REFERENCE)
+        allowed = {BUILTIN_ELECTRICITY_REFERENCE}
         if db is not None and workspace_id:
-            allowed.update(Path(ds.file_path).resolve() for ds in db.query(Dataset).filter_by(workspace_id=workspace_id))
-        if resolved not in allowed:
+            allowed.update(normalize_dataset_reference(ds.file_path) for ds in db.query(Dataset).filter_by(workspace_id=workspace_id))
+        if dataset_path not in allowed:
             raise ValueError('Choose a registered workspace dataset or the built-in benchmark.')
-        dataset_path = str(resolved)
-
-        if resolved.suffix.lower() != ".csv" or not resolved.is_file():
-            raise ValueError(f"Dataset file not found at: {dataset_path}")
+        if not is_blob_reference(dataset_path):
+            with materialize_dataset(dataset_path) as local_path:
+                if local_path.suffix.lower() != ".csv" or not local_path.is_file():
+                    raise ValueError("Dataset file not found.")
 
         test_size = 0.2
         if "test_size" in cfg and cfg["test_size"] is not None:
@@ -193,7 +193,6 @@ class LocalExperimentRunner:
 
         # Validate dataset compatibility against target & template when template specified
         if template_type and template_type.lower() in SUPPORTED_TEMPLATES:
-            from app.services.dataset_service import DatasetService
             compat = DatasetService.validate_compatibility(
                 dataset_path=dataset_path,
                 template_type=template_type,
@@ -336,7 +335,7 @@ class LocalExperimentRunner:
             run.logs = f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] Starting isolated CPU worker...\n"
             db.commit()
 
-            with tempfile.TemporaryDirectory() as tmp_dir:
+            with tempfile.TemporaryDirectory() as tmp_dir, materialize_dataset(config["dataset_path"]) as input_csv:
                 in_path = os.path.join(tmp_dir, "job_input.json")
                 out_path = os.path.join(tmp_dir, "job_output.json")
                 with open(in_path, "w", encoding="utf-8") as f:
@@ -345,7 +344,7 @@ class LocalExperimentRunner:
                             "run_id": run.id,
                             "name": run.name,
                             "template_type": run.template_type,
-                            "configuration": config,
+                            "configuration": {**config, "dataset_path": str(input_csv)},
                             "live_log_path": live_log_path,
                         },
                         f,

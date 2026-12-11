@@ -3,7 +3,9 @@ import math
 import os
 import re
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -11,10 +13,31 @@ from sqlalchemy.orm import Session
 
 from app.models.canvas import CanvasNode
 from app.models.dataset import Dataset
+from app.services.file_storage import is_blob_reference, materialize_file, remove_upload, save_upload
 
 
 DATASET_STORAGE_ROOT = os.path.abspath(os.path.join("uploads", "datasets"))
-BUILTIN_ELECTRICITY_PATH = os.path.abspath(os.path.join("experiments", "datasets", "electricity_demand.csv"))
+BUILTIN_ELECTRICITY_REFERENCE = "experiments/datasets/electricity_demand.csv"
+BUILTIN_ELECTRICITY_PATH = str(Path(__file__).resolve().parents[1] / "data" / "electricity_demand.csv")
+
+
+def normalize_dataset_reference(value: str) -> str:
+    if is_blob_reference(value):
+        return value
+    path = Path(value).resolve()
+    legacy = Path(BUILTIN_ELECTRICITY_REFERENCE)
+    repo = Path(__file__).resolve().parents[3]
+    if path in {legacy.resolve(), (repo / legacy).resolve(), Path(BUILTIN_ELECTRICITY_PATH)}:
+        return BUILTIN_ELECTRICITY_REFERENCE
+    return str(path)
+
+
+@contextmanager
+def materialize_dataset(reference: str):
+    if reference == BUILTIN_ELECTRICITY_REFERENCE:
+        reference = BUILTIN_ELECTRICITY_PATH
+    with materialize_file(reference) as path:
+        yield path
 
 
 def _compute_sha256(file_path: str) -> str:
@@ -45,12 +68,14 @@ class DatasetService:
 
     @staticmethod
     def inspect_csv(file_path: str) -> Dict[str, Any]:
-        if not os.path.exists(file_path):
-            raise ValueError(f"Dataset file not found: {file_path}")
-        try:
-            df = pd.read_csv(file_path)
-        except Exception as exc:
-            raise ValueError(f"Failed to parse CSV dataset: {exc}") from exc
+        with materialize_dataset(normalize_dataset_reference(file_path)) as path:
+            if not path.is_file():
+                raise ValueError("Dataset file not found.")
+            try:
+                df = pd.read_csv(path)
+            except (ValueError, OSError) as exc:
+                raise ValueError(f"Failed to parse CSV dataset: {exc}") from exc
+            checksum = _compute_sha256(path)
 
         if df.empty or len(df.columns) == 0:
             raise ValueError("Dataset CSV is empty or contains no columns.")
@@ -118,7 +143,6 @@ class DatasetService:
                 clean_row[str(k)] = val
             preview_rows.append(clean_row)
 
-        checksum = _compute_sha256(file_path)
         return {
             "row_count": int(len(df)),
             "column_count": int(len(df.columns)),
@@ -138,8 +162,8 @@ class DatasetService:
         is_builtin: bool = False,
         create_canvas_node: bool = True,
     ) -> Dict[str, Any]:
-        abs_path = os.path.abspath(file_path)
-        meta = DatasetService.inspect_csv(abs_path)
+        reference = normalize_dataset_reference(file_path)
+        meta = DatasetService.inspect_csv(reference)
 
         existing = (
             db.query(Dataset)
@@ -158,7 +182,7 @@ class DatasetService:
             id=f"ds-{uuid.uuid4().hex[:10]}",
             workspace_id=workspace_id,
             name=name,
-            file_path=abs_path,
+            file_path=reference,
             checksum=meta["checksum"],
             version=prior_same_name + 1,
             row_count=meta["row_count"],
@@ -196,7 +220,7 @@ class DatasetService:
                             f"Target: {meta['default_target']}. Columns: {col_names}"
                         ),
                         status="active",
-                        source=os.path.basename(abs_path),
+                        source=os.path.basename(reference),
                         position_x=160.0,
                         position_y=260.0,
                         node_metadata={
@@ -236,26 +260,25 @@ class DatasetService:
         if existing:
             return {"dataset": existing, "is_duplicate": True}
 
-        ws_dir = os.path.join(DATASET_STORAGE_ROOT, workspace_id)
-        os.makedirs(ws_dir, exist_ok=True)
-        dest_path = os.path.join(ws_dir, f"{checksum[:8]}_{safe_name}")
-        with open(dest_path, "wb") as f:
-            f.write(content_bytes)
+        dest_path = Path(DATASET_STORAGE_ROOT) / workspace_id / f"{uuid.uuid4().hex}_{Path(safe_name).stem[:150]}.csv"
+        reference = save_upload(content_bytes, dest_path, "datasets", "text/csv")
 
         try:
             display_name = os.path.splitext(os.path.basename(filename))[0] or safe_name
-            return DatasetService.register_dataset_from_path(
+            result = DatasetService.register_dataset_from_path(
                 workspace_id=workspace_id,
                 name=display_name,
-                file_path=dest_path,
+                file_path=reference,
                 db=db,
                 is_builtin=False,
                 create_canvas_node=True,
             )
         except Exception:
-            if os.path.exists(dest_path):
-                os.remove(dest_path)
+            remove_upload(reference)
             raise
+        if result["is_duplicate"]:
+            remove_upload(reference)
+        return result
 
     @staticmethod
     def validate_compatibility(

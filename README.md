@@ -163,6 +163,24 @@ VITE_API_BASE_URL=http://localhost:8000
 
 ---
 
+## Persistent deployment on Vercel
+
+Import the repository root as a Vercel **Services** project. The Vite frontend serves `/`, and FastAPI serves `/api/*` on the same domain. Leave `VITE_API_BASE_URL` unset on Vercel. Enable Vercel Authentication for **All Deployments** when the project should be private. Keep Fluid Compute enabled for the Python function. New projects support its larger dependency bundle automatically. If an existing project reports a bundle-size error, set `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` and redeploy. [Vercel Large Functions](https://vercel.com/changelog/vercel-functions-can-now-be-up-to-5-gb-in-package-size)
+
+Connect an empty managed PostgreSQL database and a **private** Vercel Blob store. Set `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `RESEARCHOS_MANAGED=true`, and a random `RESEARCHOS_OWNER_TOKEN` of at least 32 characters in the Vercel project. Keep these server-side. The deployed frontend uses the owner token to establish an HttpOnly session.
+
+For an existing desktop installation, make a fresh backup before moving to the hosted version. Use the path printed by the first command in the next two commands. The first migration command checks the archive locally. Add `--apply` only after confirming the target credentials point to the empty managed database and private Blob store. Install `backend/requirements.txt` locally before running the migration.
+
+```powershell
+python backend/backup_researchos.py
+python backend/migrate_vercel.py <backup.zip>
+python backend/migrate_vercel.py <backup.zip> --env-file .env.vercel.local --apply
+```
+
+Set `DATABASE_URL` and `BLOB_READ_WRITE_TOKEN` in the ignored `.env.vercel.local` file, or supply them in the shell environment and omit `--env-file`. The migration validates imported row counts and Blob bytes. The complete backup is copied to the private store for recovery, including records whose parent rows are missing. After import, sign in on the deployed site and verify the workspaces and original documents. The `/api/v1/health` endpoint should report `postgresql` and `ok`.
+
+Hosted experiments execute within a single function request and return their final results when it finishes. Uploads sent through the FastAPI function are subject to Vercel’s request size limit. [Vercel Functions limits](https://vercel.com/docs/functions/limitations)
+
 ## Core Capabilities & Features
 
 ### 1. Interactive Research Canvas
@@ -197,7 +215,7 @@ VITE_API_BASE_URL=http://localhost:8000
 - **Full Researcher Governance**: Researcher must **Approve**, **Reject**, or **Edit** proposals. Agents never execute arbitrary code or shell commands.
 
 ### 4. Deterministic CPU Experiment Execution
-- **Benchmark Dataset**: `experiments/datasets/electricity_demand.csv` (2,160 hourly records / 90 days).
+- **Benchmark Dataset**: `backend/app/data/electricity_demand.csv` (2,160 hourly records / 90 days).
 - **Supported Template**: Time-Series Demand Forecasting.
   - **Baseline**: Autoregressive Lag-1 / Lag-24 Ridge Regression.
   - **Enhanced Model**: Histogram-Based Gradient Boosting (or Random Forest) with engineered cyclical features, temperature interactions, and multi-lag lookback windows.

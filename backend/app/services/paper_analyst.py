@@ -3,13 +3,14 @@ import os
 import re
 import uuid
 from html.parser import HTMLParser
+from pathlib import Path
 import httpx
 from typing import Dict, Any, Optional, List
 from app.services.pdf_extractor import PDFExtractor
+from app.services.file_storage import save_upload
 from app.services.llm_adapter import get_paper_analyst, PaperAnalysisResult, classify_document_content
 
 UPLOAD_DIR = os.path.join(os.getcwd(), "backend", "uploads", "papers")
-os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
 class _HTMLTextExtractor(HTMLParser):
@@ -62,13 +63,7 @@ class PaperAnalystService:
                 "No extractable text found in this PDF. It appears to be scanned or image-only; please upload a text-searchable PDF."
             )
 
-        # 2. Save PDF file to persistent local storage only after validation succeeds
-        safe_filename = f"{uuid.uuid4().hex[:10]}_{re.sub(r'[^a-zA-Z0-9_.-]', '_', filename)}"
-        file_path = os.path.join(UPLOAD_DIR, safe_filename)
-        with open(file_path, "wb") as f:
-            f.write(file_bytes)
-
-        # 3. Analyze through LLM / Local Heuristic Adapter
+        # Analyze before creating the stored original so failed analysis leaves no orphan.
         analyst = get_paper_analyst()
         analysis: PaperAnalysisResult = analyst.analyze({
             "title": extraction.title,
@@ -82,6 +77,9 @@ class PaperAnalystService:
         })
 
         classification = classify_document_content(extraction.full_text, analysis.title)
+        safe_base = re.sub(r'[^a-zA-Z0-9_.-]', '_', Path(filename).stem)[:180]
+        safe_filename = f"{uuid.uuid4().hex}_{safe_base}.pdf"
+        file_path = save_upload(file_bytes, Path(UPLOAD_DIR) / safe_filename, "papers", "application/pdf")
 
         return {
             "local_pdf_path": file_path,

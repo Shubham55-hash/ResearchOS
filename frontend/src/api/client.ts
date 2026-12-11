@@ -42,7 +42,7 @@ import {
   CopilotChatResponse
 } from '../types/api';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || `${window.location.protocol}//${window.location.hostname}:8000`;
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
 class ApiClient {
   async team<T = unknown>(workspaceId: string, path = '', body?: unknown): Promise<T> {
@@ -212,12 +212,23 @@ class ApiClient {
   }
 
   // System & Health
+  async getOwnerSession(): Promise<{ required: boolean; authenticated: boolean }> {
+    return this.request('/api/v1/session/owner');
+  }
+
+  async unlockWorkspace(token: string): Promise<void> {
+    await this.request('/api/v1/session/local', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  }
+
   async getRootInfo(): Promise<RootInfoResponse> {
     return this.request<RootInfoResponse>('/');
   }
 
   async checkHealth(): Promise<HealthResponse> {
-    return this.request<HealthResponse>('/health');
+    return this.request<HealthResponse>('/api/v1/health');
   }
 
   // Workspaces
